@@ -1,0 +1,30 @@
+services:
+  db:
+    image: postgres:15
+    platform: linux/amd64
+    container_name: zal_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: zal_admin
+      POSTGRES_PASSWORD: secretpassword
+      POSTGRES_DB: zal_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  api:
+    build: .
+    container_name: zal_api
+    restart: always
+    ports:
+      - "8000:8000"
+    depends_on:
+      - db
+    environment:
+      # Добавлено +psycopg2
+      - DATABASE_URL=postgresql+psycopg2://zal_admin:secretpassword@db:5432/zal_db
+
+volumes:
+  postgres_data:
+

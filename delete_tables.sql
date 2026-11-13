@@ -1,0 +1,1 @@
+DROP TABLE IF EXISTS bookings, user_memberships, classes, memberships, users CASCADE;
