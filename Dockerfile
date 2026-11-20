@@ -8,8 +8,12 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Копируем код приложения (main.py)
+# Копируем весь проект (включая папку src/)
 COPY . .
+
+# Python будет искать модули начиная с /app,
+# поэтому импорты вида "from src.backend..." работают корректно
+ENV PYTHONPATH=/app
 
 # Открываем порт 8000
 EXPOSE 8000

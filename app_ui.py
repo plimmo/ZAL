@@ -1,230 +1,140 @@
 import flet as ft
-import requests
-
-API_URL = "http://localhost:8000"
+from src.ui.screens import (
+    memberships, schedule, profile, trainers,
+    directions, promotions, competitions, trial,
+    reviews, notifications, moderation, wallet,
+)
 
 def main(page: ft.Page):
-    page.title = "ZAL - Десктопная версия"
+    page.title = "ZAL"
     page.theme_mode = ft.ThemeMode.DARK
-    page.window.width = 500
-    page.window.height = 700
+    page.window.width = 520
+    page.window.height = 760
     page.padding = 20
 
-    # 1. Создаем контейнеры (экраны) для разных разделов
-    memberships_view = ft.ListView(expand=True, spacing=15)
-    schedule_view = ft.ListView(expand=True, spacing=15)
-    profile_view = ft.ListView(expand=True, spacing=15)
+    # ── Контейнеры экранов ───────────────────────────────────
+    memberships_view   = ft.ListView(expand=True, spacing=10)
+    schedule_view      = ft.ListView(expand=True, spacing=10)
+    profile_view       = ft.ListView(expand=True, spacing=10)
+    trainers_view      = ft.ListView(expand=True, spacing=10)
+    directions_view    = ft.ListView(expand=True, spacing=10)
+    promotions_view    = ft.ListView(expand=True, spacing=10)
+    competitions_view  = ft.ListView(expand=True, spacing=10)
+    trial_view         = ft.ListView(expand=True, spacing=10)
+    reviews_view       = ft.ListView(expand=True, spacing=10)
+    notifications_view = ft.ListView(expand=True, spacing=10)
+    moderation_view    = ft.ListView(expand=True, spacing=10)
+    wallet_view        = ft.ListView(expand=True, spacing=10)
 
-    # 2. Главный контейнер, который будет отображаться на странице
     main_content = ft.Container(content=memberships_view, expand=True)
 
-    # --- ЛОГИКА АБОНЕМЕНТОВ ---
-    def buy_membership(e, membership_id):
-        HARDCODED_USER_ID = 1 
-        payload = {"user_id": HARDCODED_USER_ID, "membership_id": membership_id}
-        try:
-            res = requests.post(f"{API_URL}/purchase", json=payload)
-            if res.status_code == 200:
-                msg = f"Успешно: {res.json()['message']}"
-                color = ft.Colors.GREEN_700
-            else:
-                msg = f"Ошибка: {res.json().get('detail')}"
-                color = ft.Colors.RED_700
-        except Exception as ex:
-            msg = f"Ошибка связи: {ex}"
-            color = ft.Colors.RED_700
-            
-        page.show_dialog(ft.SnackBar(ft.Text(msg), bgcolor=color))
+    # ── Инициализация экранов ────────────────────────────────
+    # wallet возвращает (load, do_topup) — do_topup нужен для on_keyboard_event
+    load_wallet, do_topup = wallet.build(page, wallet_view)
+
+    # open_wallet нужен profile как callback для кнопки «Пополнить»
+    def open_wallet(e):
+        _wallet_active[0] = True
+        main_content.content = wallet_view
+        load_wallet()
         page.update()
 
-    def load_memberships():
-        memberships_view.controls.clear()
-        memberships_view.controls.append(ft.Text("Доступные абонементы", size=24, weight=ft.FontWeight.BOLD))
-        try:
-            data = requests.get(f"{API_URL}/memberships").json()
-            for item in data:
-                memberships_view.controls.append(
-                    ft.Card(
-                        content=ft.Container(
-                            padding=15,
-                            content=ft.Column([
-                                ft.Text(item['name'], size=20, weight=ft.FontWeight.W_600),
-                                ft.Row([
-                                    ft.Text(f"{item['price']} руб.", color=ft.Colors.GREEN_400, size=18),
-                                    ft.Button("Купить", on_click=lambda e, m_id=item['id']: buy_membership(e, m_id))
-                                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
-                            ])
-                        )
-                    )
-                )
-        except Exception as e:
-            memberships_view.controls.append(ft.Text(f"Ошибка загрузки: {e}", color=ft.Colors.RED))
+    load_memberships  = memberships.build(page, memberships_view)
+    load_schedule     = schedule.build(page, schedule_view)
+    load_profile      = profile.build(page, profile_view, open_wallet_cb=open_wallet)
+    load_trainers     = trainers.build(page, trainers_view)
+    load_directions   = directions.build(page, directions_view)
+    load_promotions   = promotions.build(page, promotions_view)
+    load_competitions = competitions.build(page, competitions_view)
+    load_trial        = trial.build(page, trial_view)
+    load_reviews      = reviews.build(page, reviews_view)
+    load_notifications = notifications.build(page, notifications_view)
+    load_moderation   = moderation.build(page, moderation_view)
 
-    # --- ЛОГИКА РАСПИСАНИЯ ---
-    def book_class(e, class_id):
-        HARDCODED_USER_ID = 1 
-        payload = {
-            "user_id": HARDCODED_USER_ID,
-            "class_id": class_id
-        }
+    # ── Кошелёк: перехват Enter через on_keyboard_event ──────
+    _wallet_active = [False]
 
-        try:
-            response = requests.post(f"{API_URL}/bookings", json=payload)
-            if response.status_code == 200:
-                data = response.json()
-                message = f"Успешно: {data['message']}"
-                bg_color = ft.Colors.GREEN_700
-            else:
-                error_data = response.json()
-                message = f"Внимание: {error_data.get('detail', 'Ошибка записи')}"
-                bg_color = ft.Colors.ORANGE_700
-                
-        except requests.exceptions.ConnectionError:
-            message = "Ошибка: Бэкенд недоступен"
-            bg_color = ft.Colors.RED_700
-        except Exception as ex:
-            message = f"Внутренняя ошибка: {ex}"
-            bg_color = ft.Colors.RED_700
+    def _on_keyboard(e: ft.KeyboardEvent):
+        if not _wallet_active[0]:
+            return
+        if e.key == "Enter" and not e.shift and not e.ctrl and not e.alt:
+            do_topup(e)
 
-        page.show_dialog(
-            ft.SnackBar(
-                content=ft.Text(message, color=ft.Colors.WHITE),
-                bgcolor=bg_color,
-                duration=4000
-            )
-        )
-        page.update()
+    page.on_keyboard_event = _on_keyboard
 
-    def load_schedule():
-        schedule_view.controls.clear()
-        schedule_view.controls.append(ft.Text("Расписание занятий", size=24, weight=ft.FontWeight.BOLD))
-        try:
-            data = requests.get(f"{API_URL}/classes").json()
-            for item in data:
-                start_time = item['start_time'].split('T')[1][:5] 
-                
-                schedule_view.controls.append(
-                    ft.Card(
-                        content=ft.Container(
-                            padding=15,
-                            content=ft.Column([
-                                ft.Text(f"{item['class_name']} ({start_time})", size=20, weight=ft.FontWeight.W_600),
-                                ft.Text(f"Тренер: {item['instructor_name']} | Зал: {item['room']}"),
-                                ft.Row([
-                                    ft.Text(f"Мест: {item['capacity']}", color=ft.Colors.BLUE_200),
-                                    ft.Button("Записаться", on_click=lambda e, c_id=item['id']: book_class(e, c_id))
-                                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
-                            ])
-                        )
-                    )
-                )
-        except Exception as e:
-            schedule_view.controls.append(ft.Text(f"Ошибка загрузки: {e}", color=ft.Colors.RED))
+    def _deactivate_wallet():
+        _wallet_active[0] = False
 
-    def cancel_class(e, class_id):
-        HARDCODED_USER_ID = 1
-        try:
-            response = requests.delete(f"{API_URL}/users/{HARDCODED_USER_ID}/bookings/{class_id}")
-            
-            if response.status_code == 200:
-                page.show_dialog(ft.SnackBar(ft.Text("Запись отменена"), bgcolor=ft.Colors.GREEN_700))
-                load_profile() 
-            else:
-                error_data = response.json()
-                page.show_dialog(ft.SnackBar(ft.Text(f"Ошибка: {error_data.get('detail')}"), bgcolor=ft.Colors.RED_700))
-                
-        except Exception as ex:
-            page.show_dialog(ft.SnackBar(ft.Text(f"Ошибка связи: {ex}"), bgcolor=ft.Colors.RED_700))
+    # ── Нижняя навигация ─────────────────────────────────────
+    NAV_ITEMS = [
+        ("Тарифы",     ft.Icons.CREDIT_CARD,    load_memberships,  memberships_view),
+        ("Расписание", ft.Icons.CALENDAR_MONTH, load_schedule,     schedule_view),
+        ("Тренеры",    ft.Icons.PEOPLE,         load_trainers,     trainers_view),
+        ("Акции",      ft.Icons.LOCAL_OFFER,    load_promotions,   promotions_view),
+        ("Профиль",    ft.Icons.PERSON,         load_profile,      profile_view),
+    ]
 
-        page.update()
-
-    # --- ЛОГИКА ПРОФИЛЯ ---
-    def load_profile():
-        HARDCODED_USER_ID = 1
-        profile_view.controls.clear()
-        profile_view.controls.append(ft.Text("Личный кабинет", size=24, weight=ft.FontWeight.BOLD))
-
-        try:
-            res = requests.get(f"{API_URL}/users/{HARDCODED_USER_ID}/profile")
-            if res.status_code == 200:
-                data = res.json()
-                
-                # Блок абонемента
-                profile_view.controls.append(ft.Text("Мой абонемент", size=18, weight=ft.FontWeight.W_600))
-                if data["active_membership"]:
-                    profile_view.controls.append(
-                        ft.Card(
-                            content=ft.Container(
-                                padding=15,
-                                content=ft.Column([
-                                    ft.Text(data["active_membership"]["name"], size=20, color=ft.Colors.GREEN_400),
-                                    ft.Text(f"Действителен до: {data['active_membership']['end_date']}")
-                                ])
-                            )
-                        )
-                    )
-                else:
-                    profile_view.controls.append(ft.Text("У вас нет активного абонемента.", color=ft.Colors.GREY_400))
-
-                # Блок тренировок
-                profile_view.controls.append(
-                    ft.Container(ft.Text("Мои тренировки", size=18, weight=ft.FontWeight.W_600), margin=ft.Margin.only(top=20))
-                )
-                
-                if not data["booked_classes"]:
-                    profile_view.controls.append(ft.Text("Вы пока не записаны на занятия.", color=ft.Colors.GREY_400))
-                else:
-                    for item in data["booked_classes"]:
-                        start_time = item['start_time'].split('T')[1][:5]
-                        profile_view.controls.append(
-                            ft.Card(
-                                content=ft.Container(
-                                    padding=15,
-                                    content=ft.Column([
-                                        ft.Text(f"{item['class_name']} ({start_time})", size=18, weight=ft.FontWeight.W_500),
-                                        ft.Text(f"Тренер: {item['instructor_name']} | Зал: {item['room']}"),
-                                        ft.Row([
-                                            ft.Button(
-                                                "Отменить запись", 
-                                                color=ft.Colors.RED_400,
-                                                on_click=lambda e, c_id=item['id']: cancel_class(e, c_id)
-                                            )
-                                        ], alignment=ft.MainAxisAlignment.END)
-                                    ])
-                                )
-                            )
-                        )
-            else:
-                profile_view.controls.append(ft.Text("Ошибка загрузки профиля", color=ft.Colors.RED))
-                
-        except Exception as e:
-            profile_view.controls.append(ft.Text(f"Ошибка связи с сервером: {e}", color=ft.Colors.RED))
-
-    # --- НАВИГАЦИЯ ---
     def on_nav_change(e):
-        if e.control.selected_index == 0:
-            main_content.content = memberships_view
-            load_memberships()
-        elif e.control.selected_index == 1:
-            main_content.content = schedule_view
-            load_schedule()
-        elif e.control.selected_index == 2:
-            main_content.content = profile_view
-            load_profile()
-        page.update()
+        _deactivate_wallet()
+        _, _, loader, view = NAV_ITEMS[e.control.selected_index]
+        main_content.content = view
+        loader()
 
-    # 3. Настраиваем нижнее меню
+    # ── AppBar ───────────────────────────────────────────────
+    def open_directions(e):
+        _deactivate_wallet()
+        main_content.content = directions_view
+        load_directions()
+
+    def open_competitions(e):
+        _deactivate_wallet()
+        main_content.content = competitions_view
+        load_competitions()
+
+    def open_trial(e):
+        _deactivate_wallet()
+        main_content.content = trial_view
+        load_trial()
+
+    def open_reviews(e):
+        _deactivate_wallet()
+        main_content.content = reviews_view
+        load_reviews()
+
+    def open_notifications(e):
+        _deactivate_wallet()
+        main_content.content = notifications_view
+        load_notifications()
+
+    def open_moderation(e):
+        _deactivate_wallet()
+        main_content.content = moderation_view
+        load_moderation()
+
+    page.appbar = ft.AppBar(
+        title=ft.Text("ZAL", size=20, weight=ft.FontWeight.BOLD),
+        bgcolor=ft.Colors.with_opacity(0.1, ft.Colors.WHITE),
+        actions=[
+            ft.IconButton(ft.Icons.SPORTS_MARTIAL_ARTS,      tooltip="Направления",        on_click=open_directions),
+            ft.IconButton(ft.Icons.EMOJI_EVENTS,             tooltip="Соревнования",        on_click=open_competitions),
+            ft.IconButton(ft.Icons.FITNESS_CENTER,           tooltip="Пробное занятие",     on_click=open_trial),
+            ft.IconButton(ft.Icons.STAR_RATE,                tooltip="Отзывы",              on_click=open_reviews),
+            ft.IconButton(ft.Icons.NOTIFICATIONS_NONE,       tooltip="Уведомления",         on_click=open_notifications),
+            ft.IconButton(ft.Icons.ADMIN_PANEL_SETTINGS,     tooltip="Модерация отзывов",   on_click=open_moderation),
+            ft.IconButton(ft.Icons.ACCOUNT_BALANCE_WALLET,   tooltip="Кошелёк",             on_click=open_wallet),
+        ]
+    )
+
     page.navigation_bar = ft.NavigationBar(
         destinations=[
-            ft.NavigationBarDestination(icon=ft.Icons.CREDIT_CARD, label="Тарифы"),
-            ft.NavigationBarDestination(icon=ft.Icons.CALENDAR_MONTH, label="Расписание"),
-            ft.NavigationBarDestination(icon=ft.Icons.PERSON, label="Профиль")
+            ft.NavigationBarDestination(icon=item[1], label=item[0])
+            for item in NAV_ITEMS
         ],
         on_change=on_nav_change
     )
 
-    # 4. Добавляем главный контейнер на страницу и грузим первый экран
     page.add(main_content)
     load_memberships()
+
 
 ft.run(main)

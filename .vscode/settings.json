@@ -12,5 +12,6 @@
             "username": "zal_admin",
             "group": "PostgreSQL"
         }
-    ]
+    ],
+    "python-envs.defaultEnvManager": "ms-python.python:system"
 }
