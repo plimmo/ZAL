@@ -9,8 +9,8 @@ def build(page: ft.Page, view: ft.ListView, open_wallet_cb):
         try:
             r = requests.delete(f"{API_URL}/users/{HARDCODED_USER_ID}/bookings/{class_id}", timeout=5)
             if r.status_code == 200:
-                show_snack(page, "Запись отменена")
                 load()
+                show_snack(page, "Запись отменена")
             else:
                 show_snack(page, r.json().get("detail", "Ошибка"), success=False)
         except Exception as ex:
@@ -20,8 +20,11 @@ def build(page: ft.Page, view: ft.ListView, open_wallet_cb):
         try:
             r = requests.delete(f"{API_URL}/users/{HARDCODED_USER_ID}/membership", timeout=5)
             if r.status_code == 200:
-                show_snack(page, "Абонементы отменены")
+                data = r.json()
+                refunded = data.get("refunded", 0)
+                new_bal = data.get("new_balance", 0)
                 load()
+                show_snack(page, f"Абонементы отменены · Возврат: {refunded:,.2f} руб. · Баланс: {new_bal:,.2f} руб.")
             else:
                 show_snack(page, r.json().get("detail", "Ошибка"), success=False)
         except Exception as ex:

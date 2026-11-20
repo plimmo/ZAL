@@ -112,7 +112,7 @@ def purchase_membership(request: PurchaseRequest, db: Session = Depends(get_db))
 
 @router.delete("/users/{user_id}/membership")
 def cancel_membership(user_id: int, db: Session = Depends(get_db)):
-    """Отмена всех активных абонементов и записей на занятия"""
+    """Отмена всех активных абонементов, возврат средств и отмена записей"""
     active_list = db.query(UserMembershipDB).filter(
         UserMembershipDB.user_id == user_id,
         UserMembershipDB.status == "ACTIVE"
@@ -120,9 +120,38 @@ def cancel_membership(user_id: int, db: Session = Depends(get_db)):
     if not active_list:
         raise HTTPException(status_code=404, detail="Активный абонемент не найден")
 
+    # Считаем сумму возврата по каждому абонементу
+    total_refund = Decimal("0.00")
+    bal = _get_or_create_balance(user_id, db)
+
     for um in active_list:
+        membership = db.query(MembershipDB).filter(MembershipDB.id == um.membership_id).first()
+        if not membership:
+            um.status = "CANCELLED"
+            continue
+
+        # Возвращаем стоимость с учётом скидки которая была применена
+        paid_price = float(membership.price)
+        if um.discount_applied:
+            paid_price = paid_price * (1 - float(um.discount_applied) / 100)
+        refund = Decimal(str(round(paid_price, 2)))
+
+        total_refund += refund
         um.status = "CANCELLED"
 
+        db.add(BalanceTransactionDB(
+            user_id=user_id,
+            type="refund",
+            amount=refund,
+            description=f"Возврат за отменённый абонемент «{membership.name}»"
+        ))
+
+    # Зачисляем возврат на баланс
+    if total_refund > 0:
+        bal.amount = Decimal(str(float(bal.amount) + float(total_refund)))
+        bal.updated_at = datetime.utcnow()
+
+    # Отменяем записи на занятия
     future_bookings = db.query(BookingDB).filter(
         BookingDB.user_id == user_id,
         BookingDB.status == "CONFIRMED"
@@ -131,4 +160,8 @@ def cancel_membership(user_id: int, db: Session = Depends(get_db)):
         db.delete(booking)
 
     db.commit()
-    return {"message": f"Отменено абонементов: {len(active_list)}, записей: {len(future_bookings)}"}
+    return {
+        "message": f"Отменено абонементов: {len(active_list)}, записей: {len(future_bookings)}",
+        "refunded": round(float(total_refund), 2),
+        "new_balance": round(float(bal.amount), 2)
+    }
