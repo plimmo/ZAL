@@ -5,12 +5,12 @@ from src.backend.routers import (
     reviews, attendance, notifications, balance,
 )
 
-app = FastAPI(title="ZAL API", version="2.0")
+app = FastAPI(title="ZAL API", version="1.0")
 
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "message": "ZAL API v2 is running"}
+    return {"status": "ok", "message": "ZAL API v1 is running"}
 
 
 app.include_router(trainers.router)
