@@ -1,3 +1,8 @@
 fastapi[all]
 sqlalchemy
 psycopg2-binary
+PyJWT
+pwdlib[argon2]
+python-dotenv
+flet
+requests

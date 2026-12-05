@@ -1,11 +1,19 @@
 import flet as ft
-from src.ui.helpers import API_URL, HARDCODED_USER_ID, show_snack, section_title, card, error_text, api_get, api_post
+from src.ui.helpers import (
+    API_URL,
+    admin_section_header,
+    show_snack,
+    card,
+    error_text,
+    api_get,
+    api_post,
+)
 
 
-def build(page: ft.Page, view: ft.ListView):
+def build(page: ft.Page, view: ft.ListView, manage_cb=None):
 
     def register_competition(e, competition_id):
-        payload = {"user_id": HARDCODED_USER_ID, "competition_id": competition_id}
+        payload = {"competition_id": competition_id}
         data, err = api_post(f"{API_URL}/competitions/register", payload)
         if err:
             show_snack(page, f"{err}", success=False)
@@ -14,7 +22,7 @@ def build(page: ft.Page, view: ft.ListView):
 
     def load():
         view.controls.clear()
-        view.controls.append(section_title("Соревнования"))
+        view.controls.append(admin_section_header("Соревнования", manage_cb))
         data, err = api_get(f"{API_URL}/competitions")
         if err:
             view.controls.append(error_text(err))

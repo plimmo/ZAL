@@ -1,6 +1,7 @@
 -- =============================================
 -- ZAL — Тестовые данные
 -- =============================================
+-- password_hash values below are placeholders, not usable login credentials.
 
 -- Пользователи (роли: admin, trainer, client)
 INSERT INTO users (first_name, last_name, phone_number, email, password_hash, role, birth_date) VALUES
@@ -73,6 +74,13 @@ INSERT INTO user_memberships (user_id, membership_id, start_date, end_date, stat
 (2, 1,  '2026-10-01', '2026-10-31', 'ACTIVE',   0.00),
 (3, 14, '2026-09-15', '2026-10-15', 'EXPIRED',  5.00),
 (7, 8,  '2026-11-01', '2026-11-30', 'ACTIVE',   25.00);
+
+UPDATE memberships SET visit_limit = 8 WHERE name = 'Вводный курс';
+UPDATE user_memberships um
+SET visit_limit = m.visit_limit,
+    price_paid = ROUND(m.price * (100 - COALESCE(um.discount_applied, 0)) / 100, 2)
+FROM memberships m
+WHERE m.id = um.membership_id;
 
 -- Занятия (расписание)
 INSERT INTO classes (class_name, trainer_id, instructor_name, direction_id, start_time, end_time, schedule, capacity, room) VALUES

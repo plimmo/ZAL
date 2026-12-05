@@ -1,5 +1,14 @@
 import flet as ft
-from src.ui.helpers import API_URL, HARDCODED_USER_ID, show_snack, section_title, card, error_text, api_get, api_post
+from src.ui.helpers import (
+    API_URL,
+    show_snack,
+    section_title,
+    card,
+    error_text,
+    api_get,
+    api_post,
+    current_user,
+)
 
 QUICK_AMOUNTS = [1000, 2000, 3500, 5000, 10000]
 
@@ -22,6 +31,10 @@ def build(page: ft.Page, view: ft.ListView):
     )
 
     def do_topup(e, amount=None):
+        user = current_user()
+        if not user or user["role"] != "admin":
+            show_snack(page, "Самостоятельное пополнение пока не подключено", success=False)
+            return
         val = amount if amount is not None else topup_amount.value
         # Пустое поле — тихий выход без сообщения об ошибке
         if val is None or str(val).strip() == "":
@@ -31,8 +44,11 @@ def build(page: ft.Page, view: ft.ListView):
         except (ValueError, TypeError):
             show_snack(page, "Введите корректную сумму", success=False)
             return
-        payload = {"user_id": HARDCODED_USER_ID, "amount": val}
-        data, err = api_post(f"{API_URL}/users/{HARDCODED_USER_ID}/balance/topup", payload)
+        payload = {"amount": val}
+        data, err = api_post(
+            f"{API_URL}/admin/users/{user['id']}/balance/topup",
+            payload,
+        )
         if err:
             show_snack(page, f"Ошибка: {err}", success=False)
         else:
@@ -51,7 +67,7 @@ def build(page: ft.Page, view: ft.ListView):
         view.controls.clear()
         view.controls.append(section_title("Кошелёк"))
 
-        bal_data, err = api_get(f"{API_URL}/users/{HARDCODED_USER_ID}/balance")
+        bal_data, err = api_get(f"{API_URL}/users/me/balance")
         if err:
             view.controls.append(error_text(err))
             page.update()
@@ -64,20 +80,27 @@ def build(page: ft.Page, view: ft.ListView):
             ft.Text(f"Обновлён: {str(bal_data['updated_at'])[:16]}", size=11, color=ft.Colors.GREY_600),
         ], spacing=6)))
 
-        view.controls.append(ft.Text("Пополнить баланс", size=16, weight=ft.FontWeight.W_600,
-                                     color=ft.Colors.GREY_300))
-        view.controls.append(card(ft.Column([
-            ft.Row([
-                ft.OutlinedButton(f"{a:,} ₽", on_click=lambda e, a=a: do_topup(e, a))
-                for a in QUICK_AMOUNTS
-            ], wrap=True, spacing=8),
-            ft.Row([topup_amount, ft.FilledButton("Пополнить", on_click=do_topup)], spacing=10),
-            topup_result,
-        ], spacing=12)))
+        user = current_user()
+        if user and user["role"] == "admin":
+            view.controls.append(ft.Text("Корректировка баланса", size=16, weight=ft.FontWeight.W_600,
+                                         color=ft.Colors.GREY_300))
+            view.controls.append(card(ft.Column([
+                ft.Row([
+                    ft.OutlinedButton(f"{a:,} ₽", on_click=lambda e, a=a: do_topup(e, a))
+                    for a in QUICK_AMOUNTS
+                ], wrap=True, spacing=8),
+                ft.Row([topup_amount, ft.FilledButton("Зачислить", on_click=do_topup)], spacing=10),
+                topup_result,
+            ], spacing=12)))
+        else:
+            view.controls.append(ft.Text(
+                "Пополнение через платёжный сервис пока недоступно.",
+                color=ft.Colors.GREY_500,
+            ))
 
         view.controls.append(ft.Text("История операций", size=16, weight=ft.FontWeight.W_600,
                                      color=ft.Colors.GREY_300))
-        tx_data, tx_err = api_get(f"{API_URL}/users/{HARDCODED_USER_ID}/balance/transactions")
+        tx_data, tx_err = api_get(f"{API_URL}/users/me/balance/transactions")
         if tx_err:
             view.controls.append(error_text(tx_err))
         elif not tx_data:

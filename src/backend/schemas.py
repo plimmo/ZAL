@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 
 class TrainerResponse(BaseModel):
@@ -32,6 +32,7 @@ class MembershipResponse(BaseModel):
     duration_days: int
     price: float
     direction_id: Optional[int] = None
+    visit_limit: Optional[int] = None
     is_active: bool
     class Config:
         from_attributes = True
@@ -140,18 +141,15 @@ class TransactionResponse(BaseModel):
 # ── Запросы ──────────────────────────────
 
 class PurchaseRequest(BaseModel):
-    user_id: int
     membership_id: int
     promo_id: Optional[int] = None
 
 
 class BookingRequest(BaseModel):
-    user_id: int
     class_id: int
 
 
 class CompetitionRegisterRequest(BaseModel):
-    user_id: int
     competition_id: int
 
 
@@ -165,10 +163,8 @@ class TrialRequest(BaseModel):
 
 
 class ReviewRequest(BaseModel):
-    user_id: Optional[int] = None
-    author_name: Optional[str] = None
-    text: str
-    rating: int
+    text: str = Field(min_length=1, max_length=5000)
+    rating: int = Field(ge=1, le=5)
 
 
 class CheckInRequest(BaseModel):
@@ -177,5 +173,63 @@ class CheckInRequest(BaseModel):
 
 
 class TopUpRequest(BaseModel):
-    user_id: int
-    amount: float
+    amount: float = Field(gt=0, le=100_000)
+
+
+class GoalCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    exercise: str = Field(min_length=1, max_length=100)
+    target_value: float = Field(gt=0, le=1_000_000)
+    unit: str = Field(min_length=1, max_length=30)
+    target_date: Optional[str] = None
+
+    @field_validator("title", "exercise", "unit")
+    @classmethod
+    def normalize_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Поле не может быть пустым")
+        return normalized
+
+
+class GoalUpdateRequest(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    exercise: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    target_value: Optional[float] = Field(default=None, gt=0, le=1_000_000)
+    unit: Optional[str] = Field(default=None, min_length=1, max_length=30)
+    target_date: Optional[str] = None
+
+    @field_validator("title", "exercise", "unit")
+    @classmethod
+    def normalize_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Поле не может быть пустым")
+        return normalized
+
+
+class GoalProgressRequest(BaseModel):
+    value: float = Field(gt=0, le=1_000_000)
+    note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class GoalResponse(BaseModel):
+    id: int
+    title: str
+    exercise: str
+    target_value: float
+    unit: str
+    target_date: Optional[str] = None
+    status: str
+    current_value: Optional[float] = None
+    created_at: datetime
+
+
+class GoalProgressResponse(BaseModel):
+    id: int
+    goal_id: int
+    value: float
+    note: Optional[str] = None
+    recorded_at: datetime

@@ -1,16 +1,18 @@
-from datetime import datetime
 from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from src.backend.database import get_db
-from src.backend.models import UserDB, UserBalanceDB, BalanceTransactionDB
+from src.backend.models import UserDB, UserBalanceDB, BalanceTransactionDB, utcnow
 from src.backend.schemas import BalanceResponse, TransactionResponse, TopUpRequest
+from src.backend.security import get_current_user, require_admin
 
 router = APIRouter(tags=["balance"])
 
 
 def _get_or_create_balance(user_id: int, db: Session) -> UserBalanceDB:
-    bal = db.query(UserBalanceDB).filter(UserBalanceDB.user_id == user_id).first()
+    bal = db.query(UserBalanceDB).with_for_update().filter(
+        UserBalanceDB.user_id == user_id
+    ).first()
     if not bal:
         bal = UserBalanceDB(user_id=user_id, amount=Decimal("0.00"))
         db.add(bal)
@@ -18,48 +20,55 @@ def _get_or_create_balance(user_id: int, db: Session) -> UserBalanceDB:
     return bal
 
 
-@router.get("/users/{user_id}/balance", response_model=BalanceResponse)
-def get_balance(user_id: int, db: Session = Depends(get_db)):
+@router.get("/users/me/balance", response_model=BalanceResponse)
+def get_balance(
+    db: Session = Depends(get_db),
+    user: UserDB = Depends(get_current_user),
+):
     """Текущий баланс пользователя"""
-    bal = _get_or_create_balance(user_id, db)
+    bal = _get_or_create_balance(user.id, db)
     db.commit()
     return bal
 
 
-@router.post("/users/{user_id}/balance/topup")
-def top_up_balance(user_id: int, request: TopUpRequest, db: Session = Depends(get_db)):
-    """Пополнение баланса"""
-    if request.amount <= 0:
-        raise HTTPException(status_code=400, detail="Сумма пополнения должна быть больше нуля")
-    if request.amount > 100_000:
-        raise HTTPException(status_code=400, detail="Максимальная сумма пополнения: 100 000 руб.")
-
+@router.post("/admin/users/{user_id}/balance/topup")
+def top_up_balance(
+    user_id: int,
+    request: TopUpRequest,
+    db: Session = Depends(get_db),
+    admin: UserDB = Depends(require_admin),
+):
+    """Администратор корректирует баланс; клиентское пополнение требует платёжного шлюза"""
     user = db.query(UserDB).filter(UserDB.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
 
     bal = _get_or_create_balance(user_id, db)
-    bal.amount = Decimal(str(float(bal.amount) + request.amount))
-    bal.updated_at = datetime.utcnow()
+    amount = Decimal(str(request.amount)).quantize(Decimal("0.01"))
+    bal.amount += amount
+    bal.updated_at = utcnow()
     db.add(BalanceTransactionDB(
         user_id=user_id,
         type="topup",
-        amount=Decimal(str(request.amount)),
-        description="Пополнение баланса"
+        amount=amount,
+        description="Корректировка баланса администратором",
     ))
     db.commit()
     return {
-        "message": f"Баланс пополнен на {request.amount:.2f} руб.",
+        "message": f"Баланс пополнен на {amount:.2f} руб.",
         "new_balance": round(float(bal.amount), 2)
     }
 
 
-@router.get("/users/{user_id}/balance/transactions", response_model=list[TransactionResponse])
-def get_transactions(user_id: int, db: Session = Depends(get_db)):
+@router.get("/users/me/balance/transactions", response_model=list[TransactionResponse])
+def get_transactions(
+    db: Session = Depends(get_db),
+    user: UserDB = Depends(get_current_user),
+):
     """История транзакций пользователя"""
     return (
         db.query(BalanceTransactionDB)
-        .filter(BalanceTransactionDB.user_id == user_id)
+        .filter(BalanceTransactionDB.user_id == user.id)
         .order_by(BalanceTransactionDB.created_at.desc())
         .all()
     )

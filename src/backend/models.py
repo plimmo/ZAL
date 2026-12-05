@@ -1,24 +1,34 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from sqlalchemy import (
     Column, Integer, String, Text, Numeric, Boolean,
-    DateTime, Date, ForeignKey, SmallInteger
+    DateTime, Date, ForeignKey, SmallInteger, CheckConstraint, Index
 )
 from src.backend.database import Base
 
 
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 class UserDB(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("role IN ('client', 'trainer', 'admin')", name="users_role_allowed"),
+    )
     id                = Column(Integer, primary_key=True, index=True)
     first_name        = Column(String(50),  nullable=False)
     last_name         = Column(String(50),  nullable=False)
     phone_number      = Column(String(20),  unique=True, nullable=False)
     email             = Column(String(100), unique=True)
     password_hash     = Column(String(255), nullable=False)
-    role              = Column(String(20),  default="client")
+    role              = Column(String(20),  nullable=False, default="client")
+    email_verified    = Column(Boolean, nullable=False, default=False)
+    is_blocked        = Column(Boolean, nullable=False, default=False)
+    blocked_reason    = Column(String(500))
     birth_date        = Column(Date)
     student_id        = Column(String(50))
-    registration_date = Column(DateTime, default=datetime.utcnow)
+    registration_date = Column(DateTime, default=utcnow)
 
 
 class TrainerDB(Base):
@@ -40,6 +50,7 @@ class DirectionDB(Base):
     description = Column(Text)
     icon        = Column(String(50))
     color       = Column(String(20))
+    is_active   = Column(Boolean, nullable=False, default=True)
 
 
 class PromotionDB(Base):
@@ -57,17 +68,30 @@ class PromotionDB(Base):
 
 class MembershipDB(Base):
     __tablename__ = "memberships"
+    __table_args__ = (
+        CheckConstraint(
+            "visit_limit IS NULL OR visit_limit > 0",
+            name="memberships_visit_limit_positive",
+        ),
+    )
     id            = Column(Integer, primary_key=True, index=True)
     name          = Column(String(100), nullable=False)
     description   = Column(Text)
     duration_days = Column(Integer,     nullable=False)
     price         = Column(Numeric(10, 2), nullable=False)
     direction_id  = Column(Integer, ForeignKey("directions.id", ondelete="SET NULL"))
+    visit_limit   = Column(Integer)
     is_active     = Column(Boolean, default=True)
 
 
 class UserMembershipDB(Base):
     __tablename__ = "user_memberships"
+    __table_args__ = (
+        CheckConstraint(
+            "visit_limit IS NULL OR visit_limit > 0",
+            name="user_memberships_visit_limit_positive",
+        ),
+    )
     id               = Column(Integer, primary_key=True, index=True)
     user_id          = Column(Integer, ForeignKey("users.id",       ondelete="CASCADE"), nullable=False)
     membership_id    = Column(Integer, ForeignKey("memberships.id", ondelete="CASCADE"), nullable=False)
@@ -76,7 +100,9 @@ class UserMembershipDB(Base):
     status           = Column(String(20), default="ACTIVE")
     discount_applied = Column(Numeric(5, 2), default=0)
     promo_id         = Column(Integer, ForeignKey("promotions.id", ondelete="SET NULL"))
-    purchase_date    = Column(DateTime, default=datetime.utcnow)
+    price_paid       = Column(Numeric(10, 2), nullable=False, default=Decimal("0.00"))
+    visit_limit      = Column(Integer)
+    purchase_date    = Column(DateTime, default=utcnow)
 
 
 class ClassDB(Base):
@@ -91,6 +117,7 @@ class ClassDB(Base):
     schedule        = Column(DateTime, nullable=False)
     capacity        = Column(Integer,  nullable=False)
     room            = Column(String(50), nullable=False)
+    is_cancelled    = Column(Boolean, nullable=False, default=False)
 
 
 class BookingDB(Base):
@@ -98,7 +125,7 @@ class BookingDB(Base):
     id           = Column(Integer, primary_key=True, index=True)
     user_id      = Column(Integer, ForeignKey("users.id",   ondelete="CASCADE"), nullable=False)
     class_id     = Column(Integer, ForeignKey("classes.id", ondelete="CASCADE"), nullable=False)
-    booking_time = Column(DateTime, default=datetime.utcnow)
+    booking_time = Column(DateTime, default=utcnow)
     status       = Column(String(20), default="CONFIRMED")
 
 
@@ -111,6 +138,7 @@ class CompetitionDB(Base):
     event_date   = Column(Date, nullable=False)
     location     = Column(String(255))
     is_open      = Column(Boolean, default=True)
+    is_active    = Column(Boolean, nullable=False, default=True)
 
 
 class CompetitionRegistrationDB(Base):
@@ -118,7 +146,7 @@ class CompetitionRegistrationDB(Base):
     id             = Column(Integer, primary_key=True, index=True)
     competition_id = Column(Integer, ForeignKey("competitions.id", ondelete="CASCADE"), nullable=False)
     user_id        = Column(Integer, ForeignKey("users.id",        ondelete="CASCADE"), nullable=False)
-    registered_at  = Column(DateTime, default=datetime.utcnow)
+    registered_at  = Column(DateTime, default=utcnow)
 
 
 class TrialRequestDB(Base):
@@ -133,7 +161,7 @@ class TrialRequestDB(Base):
     price        = Column(Numeric(10, 2), default=Decimal("300.00"))
     status       = Column(String(20), default="PENDING")
     user_id      = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
-    created_at   = Column(DateTime, default=datetime.utcnow)
+    created_at   = Column(DateTime, default=utcnow)
 
 
 class ReviewDB(Base):
@@ -144,7 +172,7 @@ class ReviewDB(Base):
     text        = Column(Text, nullable=False)
     rating      = Column(SmallInteger)
     status      = Column(String(20), default="PENDING")
-    created_at  = Column(DateTime, default=datetime.utcnow)
+    created_at  = Column(DateTime, default=utcnow)
 
 
 class AttendanceDB(Base):
@@ -152,8 +180,41 @@ class AttendanceDB(Base):
     id             = Column(Integer, primary_key=True, index=True)
     user_id        = Column(Integer, ForeignKey("users.id",   ondelete="CASCADE"), nullable=False)
     class_id       = Column(Integer, ForeignKey("classes.id", ondelete="SET NULL"))
-    check_in_time  = Column(DateTime, default=datetime.utcnow)
+    user_membership_id = Column(Integer, ForeignKey("user_memberships.id", ondelete="SET NULL"))
+    check_in_time  = Column(DateTime, default=utcnow)
     check_out_time = Column(DateTime)
+
+
+class TrainingGoalDB(Base):
+    __tablename__ = "training_goals"
+    __table_args__ = (
+        CheckConstraint("target_value > 0", name="training_goals_target_positive"),
+        CheckConstraint(
+            "status IN ('ACTIVE', 'COMPLETED', 'ARCHIVED')",
+            name="training_goals_status_allowed",
+        ),
+    )
+    id          = Column(Integer, primary_key=True, index=True)
+    user_id     = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    title       = Column(String(120), nullable=False)
+    exercise    = Column(String(100), nullable=False)
+    target_value = Column(Numeric(10, 2), nullable=False)
+    unit        = Column(String(30), nullable=False)
+    target_date = Column(Date)
+    status      = Column(String(20), nullable=False, default="ACTIVE")
+    created_at  = Column(DateTime, default=utcnow, nullable=False)
+
+
+class TrainingGoalProgressDB(Base):
+    __tablename__ = "training_goal_progress"
+    __table_args__ = (
+        CheckConstraint("value > 0", name="training_goal_progress_value_positive"),
+    )
+    id          = Column(Integer, primary_key=True, index=True)
+    goal_id     = Column(Integer, ForeignKey("training_goals.id", ondelete="CASCADE"), nullable=False)
+    value       = Column(Numeric(10, 2), nullable=False)
+    note        = Column(Text)
+    recorded_at = Column(DateTime, default=utcnow, nullable=False)
 
 
 class NotificationDB(Base):
@@ -163,7 +224,7 @@ class NotificationDB(Base):
     type       = Column(String(50), nullable=False)
     message    = Column(Text, nullable=False)
     is_read    = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
 
 class UserBalanceDB(Base):
@@ -171,7 +232,7 @@ class UserBalanceDB(Base):
     id         = Column(Integer, primary_key=True, index=True)
     user_id    = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True)
     amount     = Column(Numeric(10, 2), nullable=False, default=Decimal("0.00"))
-    updated_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=utcnow)
 
 
 class BalanceTransactionDB(Base):
@@ -181,4 +242,18 @@ class BalanceTransactionDB(Base):
     type        = Column(String(20), nullable=False)
     amount      = Column(Numeric(10, 2), nullable=False)
     description = Column(Text)
-    created_at  = Column(DateTime, default=datetime.utcnow)
+    created_at  = Column(DateTime, default=utcnow)
+
+
+class LoginChallengeDB(Base):
+    __tablename__ = "login_challenges"
+    __table_args__ = (
+        Index("idx_login_challenges_user_created", "user_id", "created_at"),
+    )
+    id         = Column(String(36), primary_key=True)
+    user_id    = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    code_hash  = Column(String(64), nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    attempts   = Column(Integer, nullable=False, default=0)
+    consumed_at = Column(DateTime)

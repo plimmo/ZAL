@@ -1,12 +1,12 @@
 import flet as ft
-from src.ui.helpers import API_URL, section_title, card, error_text, api_get
+from src.ui.helpers import API_URL, admin_section_header, card, error_text, api_get
 
 
-def build(page: ft.Page, view: ft.ListView):
+def build(page: ft.Page, view: ft.ListView, manage_cb=None):
 
     def load():
         view.controls.clear()
-        view.controls.append(section_title("Тренеры"))
+        view.controls.append(admin_section_header("Тренеры", manage_cb))
         data, err = api_get(f"{API_URL}/trainers")
         if err:
             view.controls.append(error_text(err))

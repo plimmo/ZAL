@@ -1,14 +1,22 @@
 import flet as ft
-from src.ui.helpers import API_URL, HARDCODED_USER_ID, show_snack, section_title, card, error_text, api_get, api_post
+from src.ui.helpers import (
+    API_URL,
+    admin_section_header,
+    show_snack,
+    card,
+    error_text,
+    api_get,
+    api_post,
+)
 
 
-def build(page: ft.Page, view: ft.ListView):
+def build(page: ft.Page, view: ft.ListView, manage_cb=None):
 
     def book_class(e, class_id, btn: ft.FilledButton):
         btn.disabled = True
         btn.text = "..."
         page.update()
-        payload = {"user_id": HARDCODED_USER_ID, "class_id": class_id}
+        payload = {"class_id": class_id}
         data, err = api_post(f"{API_URL}/bookings", payload)
         if err:
             show_snack(page, f"{err}", success=False)
@@ -20,7 +28,7 @@ def build(page: ft.Page, view: ft.ListView):
 
     def load():
         view.controls.clear()
-        view.controls.append(section_title("Расписание"))
+        view.controls.append(admin_section_header("Расписание", manage_cb))
         data, err = api_get(f"{API_URL}/classes")
         if err:
             view.controls.append(error_text(err))

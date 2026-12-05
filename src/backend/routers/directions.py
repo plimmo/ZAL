@@ -10,4 +10,9 @@ router = APIRouter(prefix="/directions", tags=["directions"])
 @router.get("", response_model=list[DirectionResponse])
 def get_directions(db: Session = Depends(get_db)):
     """Все направления зала"""
-    return db.query(DirectionDB).order_by(DirectionDB.name).all()
+    return (
+        db.query(DirectionDB)
+        .filter(DirectionDB.is_active.is_(True))
+        .order_by(DirectionDB.name)
+        .all()
+    )

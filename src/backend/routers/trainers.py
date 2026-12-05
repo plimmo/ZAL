@@ -16,7 +16,10 @@ def get_trainers(db: Session = Depends(get_db)):
 @router.get("/{trainer_id}", response_model=TrainerResponse)
 def get_trainer(trainer_id: int, db: Session = Depends(get_db)):
     """Профиль тренера по ID"""
-    trainer = db.query(TrainerDB).filter(TrainerDB.id == trainer_id).first()
+    trainer = db.query(TrainerDB).filter(
+        TrainerDB.id == trainer_id,
+        TrainerDB.is_active.is_(True),
+    ).first()
     if not trainer:
         raise HTTPException(status_code=404, detail="Тренер не найден")
     return trainer

@@ -1,8 +1,16 @@
 import flet as ft
+from src.ui.helpers import (
+    API_URL,
+    api_post,
+    clear_auth_session,
+    current_user,
+    set_auth_session,
+)
 from src.ui.screens import (
     memberships, schedule, profile, trainers,
     directions, promotions, competitions, trial,
     reviews, notifications, moderation, wallet,
+    admin_panel,
 )
 
 def main(page: ft.Page):
@@ -11,6 +19,237 @@ def main(page: ft.Page):
     page.window.width = 520
     page.window.height = 760
     page.padding = 20
+
+    root = ft.Column(expand=True)
+    page.add(root)
+
+    identifier = ft.TextField(
+        label="Телефон или email",
+        autofocus=True,
+        on_submit=lambda e: login(),
+    )
+    password = ft.TextField(
+        label="Пароль",
+        password=True,
+        can_reveal_password=True,
+        on_submit=lambda e: login(),
+    )
+    first_name = ft.TextField(label="Имя")
+    last_name = ft.TextField(label="Фамилия")
+    phone_number = ft.TextField(label="Телефон")
+    email = ft.TextField(label="Email (обязательно)", keyboard_type=ft.KeyboardType.EMAIL)
+    recovery_email = ft.TextField(label="Email", keyboard_type=ft.KeyboardType.EMAIL)
+    recovery_code = ft.TextField(
+        label="Код из письма",
+        keyboard_type=ft.KeyboardType.NUMBER,
+        max_length=6,
+    )
+    recovery_password = ft.TextField(
+        label="Новый пароль (не менее 10 символов)",
+        password=True,
+        can_reveal_password=True,
+    )
+    register_password = ft.TextField(
+        label="Пароль (не менее 10 символов)",
+        password=True,
+        can_reveal_password=True,
+    )
+    auth_error = ft.Text(color=ft.Colors.RED_400)
+    auth_form = ft.Column(expand=True, spacing=12)
+    pending_recovery = [None]
+
+    def show_login(message=""):
+        page.appbar = None
+        page.navigation_bar = None
+        auth_error.color = ft.Colors.GREEN_400 if message else ft.Colors.RED_400
+        auth_error.value = message
+        auth_form.controls = [
+            ft.Text("Вход в ZAL", size=24, weight=ft.FontWeight.BOLD),
+            identifier,
+            password,
+            auth_error,
+            ft.FilledButton("Войти", on_click=login),
+            ft.TextButton("Забыли пароль или логин?", on_click=show_recovery),
+            ft.TextButton("Создать аккаунт", on_click=show_register),
+        ]
+        root.controls = [ft.Row(
+            [ft.Container(content=auth_form, width=420, padding=20)],
+            alignment=ft.MainAxisAlignment.CENTER,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            expand=True,
+        )]
+        page.update()
+
+    def show_register(e=None):
+        page.appbar = None
+        page.navigation_bar = None
+        auth_error.color = ft.Colors.RED_400
+        auth_error.value = ""
+        auth_form.controls = [
+            ft.Text("Регистрация", size=24, weight=ft.FontWeight.BOLD),
+            first_name,
+            last_name,
+            phone_number,
+            email,
+            register_password,
+            auth_error,
+            ft.FilledButton("Зарегистрироваться", on_click=register),
+            ft.TextButton("Уже есть аккаунт? Войти", on_click=lambda e: show_login()),
+        ]
+        root.controls = [ft.Row(
+            [ft.Container(content=auth_form, width=420, padding=20)],
+            alignment=ft.MainAxisAlignment.CENTER,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            expand=True,
+        )]
+        page.update()
+
+    def accept_auth_response(data, err):
+        if err:
+            auth_error.color = ft.Colors.RED_400
+            auth_error.value = err
+            page.update()
+            return
+        set_auth_session(data["access_token"], data["user"])
+        auth_error.value = ""
+        show_app()
+
+    def login(e=None):
+        if not (identifier.value or "").strip():
+            auth_error.color = ft.Colors.RED_400
+            auth_error.value = "Введите телефон или email."
+            page.update()
+            return
+        if not (password.value or "").strip():
+            auth_error.color = ft.Colors.RED_400
+            auth_error.value = "Введите пароль."
+            page.update()
+            return
+
+        data, err = api_post(
+            f"{API_URL}/auth/login",
+            {
+                "identifier": identifier.value or "",
+                "password": password.value or "",
+            },
+        )
+        accept_auth_response(data, err)
+
+    def show_recovery(e=None):
+        page.appbar = None
+        page.navigation_bar = None
+        pending_recovery[0] = None
+        recovery_code.value = ""
+        recovery_password.value = ""
+        auth_error.color = ft.Colors.RED_400
+        auth_error.value = ""
+        auth_form.controls = [
+            ft.Text("Восстановление аккаунта", size=24, weight=ft.FontWeight.BOLD),
+            ft.Text("Укажите email, привязанный к аккаунту."),
+            recovery_email,
+            auth_error,
+            ft.FilledButton("Отправить письмо", on_click=request_recovery),
+            ft.TextButton("Вернуться ко входу", on_click=lambda e: show_login()),
+        ]
+        root.controls = [ft.Row(
+            [ft.Container(content=auth_form, width=420, padding=20)],
+            alignment=ft.MainAxisAlignment.CENTER,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            expand=True,
+        )]
+        page.update()
+
+    def request_recovery(e=None):
+        email_value = (recovery_email.value or "").strip()
+        if not email_value:
+            auth_error.color = ft.Colors.RED_400
+            auth_error.value = "Введите email."
+            page.update()
+            return
+        data, err = api_post(
+            f"{API_URL}/auth/recovery/request",
+            {
+                "email": email_value,
+            },
+        )
+        if err:
+            auth_error.color = ft.Colors.RED_400
+            auth_error.value = err
+            page.update()
+            return
+
+        pending_recovery[0] = data["challenge_id"]
+        auth_error.color = ft.Colors.GREEN_400
+        auth_error.value = data["message"]
+        auth_form.controls = [
+            ft.Text("Восстановление аккаунта", size=24, weight=ft.FontWeight.BOLD),
+            recovery_email,
+            recovery_code,
+            recovery_password,
+            auth_error,
+            ft.FilledButton("Сбросить пароль", on_click=confirm_recovery),
+            ft.TextButton("Отправить письмо повторно", on_click=request_recovery),
+            ft.TextButton("Вернуться ко входу", on_click=lambda e: show_login()),
+        ]
+        page.update()
+
+    def confirm_recovery(e=None):
+        challenge_id = pending_recovery[0]
+        if not challenge_id:
+            show_recovery()
+            return
+        code = (recovery_code.value or "").strip()
+        new_password = recovery_password.value or ""
+        if len(code) != 6 or not code.isdigit():
+            auth_error.color = ft.Colors.RED_400
+            auth_error.value = "Введите шестизначный код из письма."
+            page.update()
+            return
+        if len(new_password) < 10:
+            auth_error.color = ft.Colors.RED_400
+            auth_error.value = "Новый пароль должен содержать не менее 10 символов."
+            page.update()
+            return
+        if len(new_password) > 128:
+            auth_error.color = ft.Colors.RED_400
+            auth_error.value = "Новый пароль слишком длинный."
+            page.update()
+            return
+
+        data, err = api_post(
+            f"{API_URL}/auth/recovery/confirm",
+            {
+                "challenge_id": challenge_id,
+                "code": code,
+                "new_password": new_password,
+            },
+        )
+        if err:
+            auth_error.color = ft.Colors.RED_400
+            auth_error.value = err
+            page.update()
+            return
+
+        identifier.value = data["login"]
+        password.value = ""
+        show_login(data["message"])
+
+    def register(e=None):
+        payload = {
+            "first_name": first_name.value or "",
+            "last_name": last_name.value or "",
+            "phone_number": phone_number.value or "",
+            "email": email.value or "",
+            "password": register_password.value or "",
+        }
+        data, err = api_post(f"{API_URL}/auth/register", payload)
+        if err:
+            auth_error.color = ft.Colors.RED_400
+            auth_error.value = err
+            page.update()
+            return
+        identifier.value = email.value or ""
+        show_login("Аккаунт создан. Теперь войдите.")
 
     # ── Контейнеры экранов ───────────────────────────────────
     memberships_view   = ft.ListView(expand=True, spacing=10)
@@ -25,6 +264,7 @@ def main(page: ft.Page):
     notifications_view = ft.ListView(expand=True, spacing=10)
     moderation_view    = ft.ListView(expand=True, spacing=10)
     wallet_view        = ft.ListView(expand=True, spacing=10)
+    admin_view         = ft.ListView(expand=True, spacing=10)
 
     main_content = ft.Container(content=memberships_view, expand=True)
 
@@ -39,17 +279,39 @@ def main(page: ft.Page):
         load_wallet()
         page.update()
 
-    load_memberships  = memberships.build(page, memberships_view)
-    load_schedule     = schedule.build(page, schedule_view)
+    def open_admin_section(section):
+        def open_section(e=None):
+            _wallet_active[0] = False
+            main_content.content = admin_view
+            load_admin_panel(section)
+            page.update()
+
+        return open_section
+
+    load_memberships  = memberships.build(
+        page, memberships_view, manage_cb=open_admin_section("memberships")
+    )
+    load_schedule     = schedule.build(
+        page, schedule_view, manage_cb=open_admin_section("classes")
+    )
     load_profile      = profile.build(page, profile_view, open_wallet_cb=open_wallet)
-    load_trainers     = trainers.build(page, trainers_view)
-    load_directions   = directions.build(page, directions_view)
-    load_promotions   = promotions.build(page, promotions_view)
-    load_competitions = competitions.build(page, competitions_view)
+    load_trainers     = trainers.build(
+        page, trainers_view, manage_cb=open_admin_section("trainers")
+    )
+    load_directions   = directions.build(
+        page, directions_view, manage_cb=open_admin_section("directions")
+    )
+    load_promotions   = promotions.build(
+        page, promotions_view, manage_cb=open_admin_section("promotions")
+    )
+    load_competitions = competitions.build(
+        page, competitions_view, manage_cb=open_admin_section("competitions")
+    )
     load_trial        = trial.build(page, trial_view)
     load_reviews      = reviews.build(page, reviews_view)
     load_notifications = notifications.build(page, notifications_view)
     load_moderation   = moderation.build(page, moderation_view)
+    load_admin_panel = admin_panel.build(page, admin_view)
 
     # ── Кошелёк: перехват Enter через on_keyboard_event ──────
     _wallet_active = [False]
@@ -111,30 +373,66 @@ def main(page: ft.Page):
         main_content.content = moderation_view
         load_moderation()
 
-    page.appbar = ft.AppBar(
-        title=ft.Text("ZAL", size=20, weight=ft.FontWeight.BOLD),
-        bgcolor=ft.Colors.with_opacity(0.1, ft.Colors.WHITE),
-        actions=[
+    def open_admin_panel(e):
+        _deactivate_wallet()
+        main_content.content = admin_view
+        load_admin_panel()
+
+    def build_appbar():
+        actions = [
             ft.IconButton(ft.Icons.SPORTS_MARTIAL_ARTS,      tooltip="Направления",        on_click=open_directions),
             ft.IconButton(ft.Icons.EMOJI_EVENTS,             tooltip="Соревнования",        on_click=open_competitions),
             ft.IconButton(ft.Icons.FITNESS_CENTER,           tooltip="Пробное занятие",     on_click=open_trial),
             ft.IconButton(ft.Icons.STAR_RATE,                tooltip="Отзывы",              on_click=open_reviews),
             ft.IconButton(ft.Icons.NOTIFICATIONS_NONE,       tooltip="Уведомления",         on_click=open_notifications),
-            ft.IconButton(ft.Icons.ADMIN_PANEL_SETTINGS,     tooltip="Модерация отзывов",   on_click=open_moderation),
             ft.IconButton(ft.Icons.ACCOUNT_BALANCE_WALLET,   tooltip="Кошелёк",             on_click=open_wallet),
         ]
-    )
+        user = current_user()
+        if user and user["role"] == "admin":
+            actions.append(ft.IconButton(
+                ft.Icons.ADMIN_PANEL_SETTINGS,
+                tooltip="Модерация отзывов",
+                on_click=open_moderation,
+            ))
+            actions.append(ft.IconButton(
+                ft.Icons.SETTINGS,
+                tooltip="Управление залом",
+                on_click=open_admin_panel,
+            ))
+        actions.append(ft.IconButton(
+            ft.Icons.LOGOUT,
+            tooltip="Выйти",
+            on_click=logout,
+        ))
+        return ft.AppBar(
+            title=ft.Text("ZAL", size=20, weight=ft.FontWeight.BOLD),
+            bgcolor=ft.Colors.with_opacity(0.1, ft.Colors.WHITE),
+            actions=actions,
+        )
 
-    page.navigation_bar = ft.NavigationBar(
+    def logout(e=None):
+        clear_auth_session()
+        password.value = ""
+        register_password.value = ""
+        show_login()
+
+    def show_app():
+        page.appbar = build_appbar()
+        page.navigation_bar = navigation_bar
+        root.controls = [main_content]
+        main_content.content = memberships_view
+        load_memberships()
+        page.update()
+
+    navigation_bar = ft.NavigationBar(
         destinations=[
             ft.NavigationBarDestination(icon=item[1], label=item[0])
             for item in NAV_ITEMS
         ],
         on_change=on_nav_change
     )
-
-    page.add(main_content)
-    load_memberships()
+    show_login()
 
 
-ft.run(main)
+if __name__ == "__main__":
+    ft.run(main)

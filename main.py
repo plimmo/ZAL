@@ -1,11 +1,23 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from src.backend.routers import (
     trainers, directions, promotions, memberships,
     classes, users, competitions, trial,
-    reviews, attendance, notifications, balance,
+    reviews, attendance, notifications, balance, auth, goals, admin,
 )
+from src.backend.bootstrap import bootstrap_admin_from_env
+from src.backend.security import validate_auth_config
 
-app = FastAPI(title="ZAL API", version="1.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    validate_auth_config()
+    bootstrap_admin_from_env()
+    yield
+
+
+app = FastAPI(title="ZAL API", version="1.0", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -25,3 +37,6 @@ app.include_router(reviews.router)
 app.include_router(attendance.router)
 app.include_router(notifications.router)
 app.include_router(balance.router)
+app.include_router(auth.router)
+app.include_router(goals.router)
+app.include_router(admin.router)

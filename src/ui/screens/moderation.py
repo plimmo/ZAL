@@ -1,25 +1,20 @@
 import flet as ft
-import requests
-from src.ui.helpers import API_URL, show_snack, section_title, card, error_text, api_get
+from src.ui.helpers import API_URL, show_snack, section_title, card, error_text, api_get, api_patch
 
 
 def build(page: ft.Page, view: ft.ListView):
 
     def moderate(e, review_id: int, action: str, reload_cb):
-        try:
-            r = requests.patch(
-                f"{API_URL}/admin/reviews/{review_id}",
-                params={"action": action},
-                timeout=5
-            )
-            if r.status_code == 200:
-                label = "одобрен ✓" if action == "approve" else "отклонён ✗"
-                show_snack(page, f"Отзыв {label}")
-                reload_cb()
-            else:
-                show_snack(page, r.json().get("detail", "Ошибка"), success=False)
-        except Exception as ex:
-            show_snack(page, str(ex), success=False)
+        _, err = api_patch(
+            f"{API_URL}/admin/reviews/{review_id}",
+            params={"action": action},
+        )
+        if err:
+            show_snack(page, err, success=False)
+            return
+        label = "одобрен ✓" if action == "approve" else "отклонён ✗"
+        show_snack(page, f"Отзыв {label}")
+        reload_cb()
 
     def load():
         view.controls.clear()

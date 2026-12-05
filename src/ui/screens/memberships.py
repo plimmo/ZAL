@@ -1,14 +1,21 @@
 import flet as ft
-from src.ui.helpers import API_URL, HARDCODED_USER_ID, show_snack, section_title, error_text, api_get, api_post
+from src.ui.helpers import (
+    API_URL,
+    admin_section_header,
+    show_snack,
+    error_text,
+    api_get,
+    api_post,
+)
 
 
-def build(page: ft.Page, view: ft.ListView):
+def build(page: ft.Page, view: ft.ListView, manage_cb=None):
 
     def buy_membership(e, membership_id, btn: ft.FilledButton):
         btn.disabled = True
         btn.text = "..."
         page.update()
-        payload = {"user_id": HARDCODED_USER_ID, "membership_id": membership_id}
+        payload = {"membership_id": membership_id}
         data, err = api_post(f"{API_URL}/purchase", payload)
         if err:
             show_snack(page, f"Ошибка: {err}", success=False)
@@ -20,7 +27,7 @@ def build(page: ft.Page, view: ft.ListView):
 
     def load():
         view.controls.clear()
-        view.controls.append(section_title("Абонементы"))
+        view.controls.append(admin_section_header("Абонементы", manage_cb))
         data, err = api_get(f"{API_URL}/memberships")
         if err:
             view.controls.append(error_text(err))

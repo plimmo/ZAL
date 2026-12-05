@@ -3,8 +3,9 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from src.backend.database import get_db
-from src.backend.models import TrialRequestDB
+from src.backend.models import TrialRequestDB, UserDB
 from src.backend.schemas import TrialRequest
+from src.backend.security import require_admin
 
 router = APIRouter(prefix="/trial", tags=["trial"])
 
@@ -33,7 +34,10 @@ def create_trial_request(request: TrialRequest, db: Session = Depends(get_db)):
 
 
 @router.get("")
-def get_trial_requests(db: Session = Depends(get_db)):
+def get_trial_requests(
+    db: Session = Depends(get_db),
+    admin: UserDB = Depends(require_admin),
+):
     """Список заявок на пробные занятия (для администратора)"""
     trials = db.query(TrialRequestDB).order_by(TrialRequestDB.created_at.desc()).all()
     return [

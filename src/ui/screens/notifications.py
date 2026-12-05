@@ -1,6 +1,5 @@
 import flet as ft
-import requests
-from src.ui.helpers import API_URL, HARDCODED_USER_ID, show_snack, section_title, error_text, api_get
+from src.ui.helpers import API_URL, show_snack, section_title, error_text, api_get, api_patch
 
 NOTIF_ICONS = {
     "membership_expiry": (ft.Icons.CREDIT_CARD_OFF,  ft.Colors.RED_400),
@@ -13,16 +12,16 @@ NOTIF_ICONS = {
 def build(page: ft.Page, view: ft.ListView):
 
     def mark_read(e, notif_id, reload_cb):
-        try:
-            requests.patch(f"{API_URL}/notifications/{notif_id}/read", timeout=5)
+        _, err = api_patch(f"{API_URL}/notifications/{notif_id}/read")
+        if err:
+            show_snack(page, err, success=False)
+        else:
             reload_cb()
-        except Exception as ex:
-            show_snack(page, str(ex), success=False)
 
     def load():
         view.controls.clear()
         view.controls.append(section_title("Уведомления"))
-        data, err = api_get(f"{API_URL}/users/{HARDCODED_USER_ID}/notifications")
+        data, err = api_get(f"{API_URL}/users/me/notifications")
         if err:
             view.controls.append(error_text(err))
         else:

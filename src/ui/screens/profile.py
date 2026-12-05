@@ -1,40 +1,56 @@
 import flet as ft
-import requests
-from src.ui.helpers import API_URL, HARDCODED_USER_ID, show_snack, section_title, card, error_text, api_get
+from src.ui.helpers import (
+    API_URL,
+    show_snack,
+    section_title,
+    card,
+    error_text,
+    api_get,
+    api_delete,
+)
 
 
 def build(page: ft.Page, view: ft.ListView, open_wallet_cb):
 
     def cancel_class(e, class_id):
-        try:
-            r = requests.delete(f"{API_URL}/users/{HARDCODED_USER_ID}/bookings/{class_id}", timeout=5)
-            if r.status_code == 200:
-                load()
-                show_snack(page, "Запись отменена")
-            else:
-                show_snack(page, r.json().get("detail", "Ошибка"), success=False)
-        except Exception as ex:
-            show_snack(page, str(ex), success=False)
+        _, err = api_delete(f"{API_URL}/users/me/bookings/{class_id}")
+        if err:
+            show_snack(page, err, success=False)
+            return
+        load()
+        show_snack(page, "Запись отменена")
 
-    def cancel_membership(e):
-        try:
-            r = requests.delete(f"{API_URL}/users/{HARDCODED_USER_ID}/membership", timeout=5)
-            if r.status_code == 200:
-                data = r.json()
-                refunded = data.get("refunded", 0)
-                new_bal = data.get("new_balance", 0)
-                load()
-                show_snack(page, f"Абонементы отменены · Возврат: {refunded:,.2f} руб. · Баланс: {new_bal:,.2f} руб.")
-            else:
-                show_snack(page, r.json().get("detail", "Ошибка"), success=False)
-        except Exception as ex:
-            show_snack(page, str(ex), success=False)
+    def cancel_membership(e, user_membership_id):
+        data, err = api_delete(f"{API_URL}/memberships/{user_membership_id}")
+        if err:
+            show_snack(page, err, success=False)
+            return
+        load()
+        show_snack(
+            page,
+            f"Абонемент отменён · Возврат: {data['refunded']:,.2f} руб. · "
+            f"Баланс: {data['new_balance']:,.2f} руб.",
+        )
 
     def load():
         view.controls.clear()
         view.controls.append(section_title("Личный кабинет"))
+        user, user_err = api_get(f"{API_URL}/auth/me")
+        if user_err:
+            view.controls.append(error_text(user_err))
+            page.update()
+            return
+        role_label = {
+            "admin": "Администратор",
+            "trainer": "Тренер",
+        }.get(user.get("role"), "Пользователь")
+        view.controls.append(ft.Text(
+            f"Статус: {role_label}",
+            color=ft.Colors.AMBER_300,
+            size=15,
+        ))
 
-        bal_data, _ = api_get(f"{API_URL}/users/{HARDCODED_USER_ID}/balance")
+        bal_data, balance_err = api_get(f"{API_URL}/users/me/balance")
         if bal_data:
             view.controls.append(ft.Container(
                 content=ft.Row([
@@ -47,30 +63,43 @@ def build(page: ft.Page, view: ft.ListView, open_wallet_cb):
                 ], spacing=8),
                 margin=ft.Margin(0, 0, 0, 8)
             ))
+        elif balance_err:
+            view.controls.append(error_text(balance_err))
 
-        data, err = api_get(f"{API_URL}/users/{HARDCODED_USER_ID}/profile")
+        data, err = api_get(f"{API_URL}/users/me/profile")
         if err:
             view.controls.append(error_text(err))
             page.update()
             return
 
+        view.controls.append(ft.Text(
+            f"Посещено тренировок: {data['attended_count']}",
+            color=ft.Colors.AMBER_300,
+            size=15,
+        ))
         view.controls.append(ft.Text("Мои абонементы", size=16, weight=ft.FontWeight.W_600,
                                      color=ft.Colors.GREY_300))
         if data["active_memberships"]:
             for am in data["active_memberships"]:
+                if am["visit_limit"] is None:
+                    usage_text = "Посещения: безлимит"
+                else:
+                    usage_text = (
+                        f"Посещения: {am['visits_used']} из {am['visit_limit']} · "
+                        f"осталось {am['visits_remaining']}"
+                    )
                 view.controls.append(card(ft.Column([
                     ft.Text(am["name"], size=18, color=ft.Colors.GREEN_400),
                     ft.Text(f"Действителен до: {str(am['end_date'])[:10]}"),
+                    ft.Text(usage_text, color=ft.Colors.GREY_300, size=13),
                     ft.Text(f"Скидка при покупке: {am['discount_applied']}%",
                             color=ft.Colors.AMBER_300, size=12),
+                    ft.OutlinedButton(
+                        "Отменить абонемент",
+                        style=ft.ButtonStyle(color=ft.Colors.RED_400),
+                        on_click=lambda e, mid=am["user_membership_id"]: cancel_membership(e, mid),
+                    ),
                 ])))
-            view.controls.append(ft.Row([
-                ft.OutlinedButton(
-                    "Отменить все абонементы",
-                    style=ft.ButtonStyle(color=ft.Colors.RED_400),
-                    on_click=cancel_membership
-                )
-            ], alignment=ft.MainAxisAlignment.END))
         else:
             view.controls.append(ft.Text("Нет активного абонемента.", color=ft.Colors.GREY_500))
 

@@ -10,7 +10,11 @@ CREATE TABLE users (
     phone_number VARCHAR(20) UNIQUE NOT NULL,
     email VARCHAR(100) UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
-    role VARCHAR(20) DEFAULT 'client',          -- client | trainer | admin
+    role VARCHAR(20) NOT NULL DEFAULT 'client'
+        CONSTRAINT users_role_allowed CHECK (role IN ('client', 'trainer', 'admin')),
+    email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    is_blocked BOOLEAN NOT NULL DEFAULT FALSE,
+    blocked_reason VARCHAR(500),
     birth_date DATE,
     student_id VARCHAR(50),                     -- номер студ. билета (для скидки)
     registration_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -34,7 +38,8 @@ CREATE TABLE directions (
     name VARCHAR(100) NOT NULL,
     description TEXT,
     icon VARCHAR(50),
-    color VARCHAR(20)
+    color VARCHAR(20),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE
 );
 
 -- Абонементы
@@ -45,6 +50,8 @@ CREATE TABLE memberships (
     duration_days INT NOT NULL,
     price DECIMAL(10, 2) NOT NULL,
     direction_id INT REFERENCES directions(id) ON DELETE SET NULL,
+    visit_limit INT CONSTRAINT memberships_visit_limit_positive
+        CHECK (visit_limit IS NULL OR visit_limit > 0),
     is_active BOOLEAN DEFAULT TRUE
 );
 
@@ -58,6 +65,9 @@ CREATE TABLE user_memberships (
     status VARCHAR(20) DEFAULT 'ACTIVE',
     discount_applied DECIMAL(5, 2) DEFAULT 0.00,  -- размер скидки в %
     promo_id INT,                                  -- ссылка на акцию (FK ниже)
+    price_paid DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+    visit_limit INT CONSTRAINT user_memberships_visit_limit_positive
+        CHECK (visit_limit IS NULL OR visit_limit > 0),
     purchase_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -72,7 +82,8 @@ CREATE TABLE classes (
     end_time TIMESTAMP NOT NULL,
     schedule TIMESTAMP NOT NULL,
     capacity INT NOT NULL,
-    room VARCHAR(50) NOT NULL
+    room VARCHAR(50) NOT NULL,
+    is_cancelled BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 -- Записи на занятия
@@ -110,7 +121,8 @@ CREATE TABLE competitions (
     direction_id INT REFERENCES directions(id) ON DELETE SET NULL,
     event_date DATE NOT NULL,
     location VARCHAR(255),
-    is_open BOOLEAN DEFAULT TRUE                  -- открыта ли регистрация
+    is_open BOOLEAN DEFAULT TRUE,                 -- открыта ли регистрация
+    is_active BOOLEAN NOT NULL DEFAULT TRUE       -- не архивировано
 );
 
 -- Регистрация на соревнования
@@ -153,6 +165,7 @@ CREATE TABLE attendance (
     id SERIAL PRIMARY KEY,
     user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     class_id INT REFERENCES classes(id) ON DELETE SET NULL,  -- NULL = свободное посещение
+    user_membership_id INT REFERENCES user_memberships(id) ON DELETE SET NULL,
     check_in_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     check_out_time TIMESTAMP
 );
@@ -184,3 +197,46 @@ CREATE TABLE balance_transactions (
     description TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Коды подтверждения входа по email (используются однократно и имеют срок действия)
+CREATE TABLE login_challenges (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash VARCHAR(64) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP NOT NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    consumed_at TIMESTAMP
+);
+CREATE INDEX idx_login_challenges_user_created
+    ON login_challenges(user_id, created_at);
+
+-- Цели и замеры прогресса пользователей
+CREATE TABLE training_goals (
+    id SERIAL PRIMARY KEY,
+    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title VARCHAR(120) NOT NULL,
+    exercise VARCHAR(100) NOT NULL,
+    target_value DECIMAL(10, 2) NOT NULL
+        CONSTRAINT training_goals_target_positive CHECK (target_value > 0),
+    unit VARCHAR(30) NOT NULL,
+    target_date DATE,
+    status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
+        CONSTRAINT training_goals_status_allowed
+        CHECK (status IN ('ACTIVE', 'COMPLETED', 'ARCHIVED')),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE training_goal_progress (
+    id SERIAL PRIMARY KEY,
+    goal_id INT NOT NULL REFERENCES training_goals(id) ON DELETE CASCADE,
+    value DECIMAL(10, 2) NOT NULL
+        CONSTRAINT training_goal_progress_value_positive CHECK (value > 0),
+    note TEXT,
+    recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_user_memberships_user_status ON user_memberships(user_id, status);
+CREATE INDEX idx_attendance_membership ON attendance(user_membership_id);
+CREATE INDEX idx_training_goals_user ON training_goals(user_id, created_at);
+CREATE INDEX idx_goal_progress_goal_date ON training_goal_progress(goal_id, recorded_at);
