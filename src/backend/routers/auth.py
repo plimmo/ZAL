@@ -16,6 +16,11 @@ from sqlalchemy.orm import Session
 from src.backend.database import get_db
 from src.backend.email_service import send_account_recovery_email
 from src.backend.models import LoginChallengeDB, UserBalanceDB, UserDB, utcnow
+from src.backend.phone_numbers import (
+    normalize_phone_number,
+    normalized_phone_digits_expression,
+    phone_digits,
+)
 from src.backend.security import (
     create_access_token,
     get_current_user,
@@ -32,17 +37,30 @@ class RegisterRequest(BaseModel):
 
     first_name: str = Field(min_length=1, max_length=50)
     last_name: str = Field(min_length=1, max_length=50)
-    phone_number: str = Field(min_length=5, max_length=20)
+    phone_number: str | None = Field(default=None, max_length=20)
     password: str = Field(min_length=10, max_length=128)
     email: str = Field(min_length=3, max_length=100)
 
-    @field_validator("first_name", "last_name", "phone_number")
+    @field_validator("first_name", "last_name")
     @classmethod
     def require_nonblank(cls, value: str) -> str:
         normalized = value.strip()
         if not normalized:
             raise ValueError("Поле не может быть пустым")
         return normalized
+
+    @field_validator("phone_number")
+    @classmethod
+    def normalize_phone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            return None
+        digits = phone_digits(normalized)
+        if not 10 <= len(digits) <= 15:
+            raise ValueError("Укажите телефон с кодом страны")
+        return normalize_phone_number(normalized)
 
     @field_validator("email")
     @classmethod
@@ -115,10 +133,17 @@ def _recovery_response(challenge_id: str) -> dict:
 
 @router.post("/register", status_code=201)
 def register(request: RegisterRequest, db: Session = Depends(get_db)):
-    phone = request.phone_number.strip()
-    existing = db.query(UserDB).filter(UserDB.phone_number == phone).first()
-    if existing:
-        raise HTTPException(status_code=409, detail="Телефон уже зарегистрирован")
+    phone = (
+        normalize_phone_number(request.phone_number)
+        if request.phone_number
+        else None
+    )
+    if phone:
+        existing = db.query(UserDB).filter(
+            normalized_phone_digits_expression(UserDB.phone_number) == phone_digits(phone),
+        ).first()
+        if existing:
+            raise HTTPException(status_code=409, detail="Телефон уже зарегистрирован")
     if db.query(UserDB).filter(UserDB.email == request.email).first():
         raise HTTPException(status_code=409, detail="Email уже зарегистрирован")
 
@@ -147,9 +172,18 @@ def register(request: RegisterRequest, db: Session = Depends(get_db)):
 @router.post("/login")
 def login(request: LoginRequest, db: Session = Depends(get_db)):
     identifier = request.identifier.strip()
-    user = db.query(UserDB).filter(
-        (UserDB.email == identifier.lower()) | (UserDB.phone_number == identifier)
-    ).with_for_update().first()
+    if "@" in identifier:
+        user = db.query(UserDB).filter(
+            UserDB.email == identifier.lower(),
+        ).with_for_update().first()
+    else:
+        digits = phone_digits(normalize_phone_number(identifier))
+        if not 10 <= len(digits) <= 15:
+            user = None
+        else:
+            user = db.query(UserDB).filter(
+                normalized_phone_digits_expression(UserDB.phone_number) == digits,
+            ).with_for_update().first()
     if user is None or not verify_password(request.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Неверный логин или пароль")
     if user.is_blocked:
@@ -201,7 +235,11 @@ def request_account_recovery(
     db.add(challenge)
     db.commit()
     try:
-        send_account_recovery_email(user.email, user.phone_number, code)
+        send_account_recovery_email(
+            user.email,
+            user.phone_number or user.email,
+            code,
+        )
     except (OSError, RuntimeError, smtplib.SMTPException) as ex:
         logger.exception("Could not send account recovery email")
         db.delete(challenge)
@@ -260,7 +298,7 @@ def confirm_account_recovery(
     )
     db.commit()
     return {
-        "login": user.phone_number,
+        "login": user.phone_number or user.email,
         "message": "Пароль изменён. Войдите с новым паролем.",
     }
 

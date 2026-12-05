@@ -1,15 +1,19 @@
+import asyncio
+
 import flet as ft
 from src.ui.helpers import (
     API_URL,
+    api_get,
     api_post,
     clear_auth_session,
     current_user,
     set_auth_session,
+    show_snack,
 )
 from src.ui.screens import (
     memberships, schedule, profile, trainers,
     directions, promotions, competitions, trial,
-    reviews, notifications, moderation, wallet,
+    reviews, notifications, moderation, support, wallet,
     admin_panel,
 )
 
@@ -36,7 +40,7 @@ def main(page: ft.Page):
     )
     first_name = ft.TextField(label="Имя")
     last_name = ft.TextField(label="Фамилия")
-    phone_number = ft.TextField(label="Телефон")
+    phone_number = ft.TextField(label="Телефон (необязательно)")
     email = ft.TextField(label="Email (обязательно)", keyboard_type=ft.KeyboardType.EMAIL)
     recovery_email = ft.TextField(label="Email", keyboard_type=ft.KeyboardType.EMAIL)
     recovery_code = ft.TextField(
@@ -263,10 +267,65 @@ def main(page: ft.Page):
     reviews_view       = ft.ListView(expand=True, spacing=10)
     notifications_view = ft.ListView(expand=True, spacing=10)
     moderation_view    = ft.ListView(expand=True, spacing=10)
+    support_view      = ft.ListView(expand=True, spacing=10)
     wallet_view        = ft.ListView(expand=True, spacing=10)
     admin_view         = ft.ListView(expand=True, spacing=10)
 
     main_content = ft.Container(content=memberships_view, expand=True)
+    selected_appbar_action = [None]
+    notification_poll_generation = [0]
+    seen_notification_ids = [set()]
+    unread_notification_count = [0]
+
+    async def poll_notifications(generation):
+        initialized = False
+        while (
+            notification_poll_generation[0] == generation
+            and current_user() is not None
+        ):
+            data, err = await asyncio.to_thread(
+                api_get,
+                f"{API_URL}/users/me/notifications",
+            )
+            if notification_poll_generation[0] != generation:
+                return
+            if not err:
+                if initialized:
+                    new_notifications = [
+                        item for item in data
+                        if item["id"] not in seen_notification_ids[0]
+                    ]
+                else:
+                    new_notifications = [
+                        item for item in data
+                        if not item["is_read"]
+                    ]
+                seen_notification_ids[0].update(
+                    item["id"] for item in data
+                )
+                unread_count = sum(not item["is_read"] for item in data)
+                if unread_count != unread_notification_count[0]:
+                    unread_notification_count[0] = unread_count
+                    page.appbar = build_appbar()
+                    page.update()
+                if new_notifications:
+                    show_snack(page, new_notifications[0]["message"])
+                    if main_content.content is notifications_view:
+                        load_notifications()
+                initialized = True
+            await asyncio.sleep(5)
+
+    def start_notification_polling():
+        notification_poll_generation[0] += 1
+        seen_notification_ids[0] = set()
+        page.run_task(
+            poll_notifications,
+            notification_poll_generation[0],
+        )
+
+    def select_appbar_action(action):
+        selected_appbar_action[0] = action
+        page.appbar = build_appbar()
 
     # ── Инициализация экранов ────────────────────────────────
     # wallet возвращает (load, do_topup) — do_topup нужен для on_keyboard_event
@@ -275,6 +334,7 @@ def main(page: ft.Page):
     # open_wallet нужен profile как callback для кнопки «Пополнить»
     def open_wallet(e):
         _wallet_active[0] = True
+        select_appbar_action("wallet")
         main_content.content = wallet_view
         load_wallet()
         page.update()
@@ -282,6 +342,7 @@ def main(page: ft.Page):
     def open_admin_section(section):
         def open_section(e=None):
             _wallet_active[0] = False
+            select_appbar_action("admin")
             main_content.content = admin_view
             load_admin_panel(section)
             page.update()
@@ -312,6 +373,11 @@ def main(page: ft.Page):
     load_notifications = notifications.build(page, notifications_view)
     load_moderation   = moderation.build(page, moderation_view)
     load_admin_panel = admin_panel.build(page, admin_view)
+    load_support = support.build(
+        page,
+        support_view,
+        screen_is_active=lambda: main_content.content is support_view,
+    )
 
     # ── Кошелёк: перехват Enter через on_keyboard_event ──────
     _wallet_active = [False]
@@ -338,6 +404,7 @@ def main(page: ft.Page):
 
     def on_nav_change(e):
         _deactivate_wallet()
+        select_appbar_action(None)
         _, _, loader, view = NAV_ITEMS[e.control.selected_index]
         main_content.content = view
         loader()
@@ -345,59 +412,118 @@ def main(page: ft.Page):
     # ── AppBar ───────────────────────────────────────────────
     def open_directions(e):
         _deactivate_wallet()
+        select_appbar_action("directions")
         main_content.content = directions_view
         load_directions()
 
     def open_competitions(e):
         _deactivate_wallet()
+        select_appbar_action("competitions")
         main_content.content = competitions_view
         load_competitions()
 
     def open_trial(e):
         _deactivate_wallet()
+        select_appbar_action("trial")
         main_content.content = trial_view
         load_trial()
 
     def open_reviews(e):
         _deactivate_wallet()
+        select_appbar_action("reviews")
         main_content.content = reviews_view
         load_reviews()
 
     def open_notifications(e):
         _deactivate_wallet()
+        select_appbar_action("notifications")
         main_content.content = notifications_view
         load_notifications()
 
+    def open_support(e):
+        _deactivate_wallet()
+        select_appbar_action("support")
+        main_content.content = support_view
+        load_support()
+
     def open_moderation(e):
         _deactivate_wallet()
+        select_appbar_action("moderation")
         main_content.content = moderation_view
         load_moderation()
 
     def open_admin_panel(e):
         _deactivate_wallet()
+        select_appbar_action("admin")
         main_content.content = admin_view
         load_admin_panel()
 
     def build_appbar():
+        def action_button(key, icon, tooltip, on_click, badge_count=0):
+            selected = selected_appbar_action[0] == key
+            badge_label = str(badge_count) if badge_count <= 99 else "99+"
+            return ft.IconButton(
+                icon=icon,
+                tooltip=tooltip,
+                on_click=on_click,
+                selected=selected,
+                icon_color=ft.Colors.WHITE if selected else ft.Colors.GREY_400,
+                selected_icon_color=ft.Colors.WHITE,
+                bgcolor=(
+                    ft.Colors.with_opacity(0.1, ft.Colors.WHITE)
+                    if selected else None
+                ),
+                style=ft.ButtonStyle(shape=ft.CircleBorder()),
+                badge=(
+                    ft.Badge(
+                        label=badge_label,
+                        bgcolor=ft.Colors.RED_500,
+                        text_color=ft.Colors.WHITE,
+                    )
+                    if badge_count
+                    else None
+                ),
+            )
+
         actions = [
-            ft.IconButton(ft.Icons.SPORTS_MARTIAL_ARTS,      tooltip="Направления",        on_click=open_directions),
-            ft.IconButton(ft.Icons.EMOJI_EVENTS,             tooltip="Соревнования",        on_click=open_competitions),
-            ft.IconButton(ft.Icons.FITNESS_CENTER,           tooltip="Пробное занятие",     on_click=open_trial),
-            ft.IconButton(ft.Icons.STAR_RATE,                tooltip="Отзывы",              on_click=open_reviews),
-            ft.IconButton(ft.Icons.NOTIFICATIONS_NONE,       tooltip="Уведомления",         on_click=open_notifications),
-            ft.IconButton(ft.Icons.ACCOUNT_BALANCE_WALLET,   tooltip="Кошелёк",             on_click=open_wallet),
+            action_button("directions", ft.Icons.SPORTS_MARTIAL_ARTS, "Направления", open_directions),
+            action_button("competitions", ft.Icons.EMOJI_EVENTS, "Соревнования", open_competitions),
+            action_button("trial", ft.Icons.FITNESS_CENTER, "Пробное занятие", open_trial),
+            action_button("reviews", ft.Icons.STAR_RATE, "Отзывы", open_reviews),
+            action_button(
+                "notifications",
+                ft.Icons.NOTIFICATIONS_NONE,
+                "Уведомления",
+                open_notifications,
+                badge_count=unread_notification_count[0],
+            ),
         ]
         user = current_user()
-        if user and user["role"] == "admin":
-            actions.append(ft.IconButton(
-                ft.Icons.ADMIN_PANEL_SETTINGS,
-                tooltip="Модерация отзывов",
-                on_click=open_moderation,
+        if user and user.get("role") in {"client", "admin"}:
+            actions.append(action_button(
+                "support",
+                ft.Icons.SUPPORT_AGENT,
+                "Поддержка",
+                open_support,
             ))
-            actions.append(ft.IconButton(
+        actions.append(action_button(
+            "wallet",
+            ft.Icons.ACCOUNT_BALANCE_WALLET,
+            "Кошелёк",
+            open_wallet,
+        ))
+        if user and user["role"] == "admin":
+            actions.append(action_button(
+                "moderation",
+                ft.Icons.ADMIN_PANEL_SETTINGS,
+                "Модерация отзывов",
+                open_moderation,
+            ))
+            actions.append(action_button(
+                "admin",
                 ft.Icons.SETTINGS,
-                tooltip="Управление залом",
-                on_click=open_admin_panel,
+                "Управление залом",
+                open_admin_panel,
             ))
         actions.append(ft.IconButton(
             ft.Icons.LOGOUT,
@@ -411,18 +537,21 @@ def main(page: ft.Page):
         )
 
     def logout(e=None):
+        notification_poll_generation[0] += 1
         clear_auth_session()
         password.value = ""
         register_password.value = ""
         show_login()
 
     def show_app():
+        select_appbar_action(None)
         page.appbar = build_appbar()
         page.navigation_bar = navigation_bar
         root.controls = [main_content]
         main_content.content = memberships_view
         load_memberships()
         page.update()
+        start_notification_polling()
 
     navigation_bar = ft.NavigationBar(
         destinations=[

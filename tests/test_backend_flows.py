@@ -1,6 +1,8 @@
 import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
@@ -22,7 +24,16 @@ from sqlalchemy.pool import StaticPool
 from main import app
 from src.backend import bootstrap
 from src.backend.database import Base, get_db
-from src.backend.models import ClassDB, DirectionDB, LoginChallengeDB, MembershipDB, UserDB
+from src.backend.models import (
+    BookingDB,
+    ClassDB,
+    CompetitionRegistrationDB,
+    DirectionDB,
+    LoginChallengeDB,
+    MembershipDB,
+    UserDB,
+    UserMembershipDB,
+)
 from src.backend.security import hash_password
 
 
@@ -171,6 +182,48 @@ class BackendFlowTests(unittest.TestCase):
         _, admin_headers = self.create_admin()
         self.assertEqual(self.client.get("/trial", headers=admin_headers).status_code, 200)
 
+    def test_registration_allows_missing_or_blank_phone(self):
+        for index, phone in enumerate((None, ""), start=1):
+            email = f"no-phone-{index}@example.test"
+            payload = {
+                "first_name": "Test",
+                "last_name": "Client",
+                "email": email,
+                "password": "valid-password-123",
+            }
+            if phone is not None:
+                payload["phone_number"] = phone
+
+            registered = self.client.post("/auth/register", json=payload)
+            self.assertEqual(registered.status_code, 201, registered.text)
+            self.assertNotIn("access_token", registered.json())
+
+            user, headers = self.authenticate(email, payload["password"])
+            self.assertIsNone(user["phone_number"])
+            self.assertEqual(
+                self.client.get("/auth/me", headers=headers).json()["phone_number"],
+                None,
+            )
+
+            recovery = self.client.post(
+                "/auth/recovery/request",
+                json={"email": email},
+            )
+            self.assertEqual(recovery.status_code, 200, recovery.text)
+            self.assertEqual(self.recovery_codes[email][0], email)
+
+        invalid_phone = self.client.post(
+            "/auth/register",
+            json={
+                "first_name": "Test",
+                "last_name": "Client",
+                "phone_number": "123",
+                "email": "invalid-phone@example.test",
+                "password": "valid-password-123",
+            },
+        )
+        self.assertEqual(invalid_phone.status_code, 422)
+
     def test_visit_quota_is_counted_on_staff_checkin_and_renewal_extends(self):
         user, user_headers = self.register_client()
         admin_id, admin_headers = self.create_admin()
@@ -318,6 +371,61 @@ class BackendFlowTests(unittest.TestCase):
         self.assertIn("access_token", login.json())
         self.assertNotIn("2fa@example.test", self.recovery_codes)
         self.assertFalse(login.json()["user"]["email_verified"])
+
+    def test_phone_login_accepts_country_code_and_format_variations(self):
+        registration = self.client.post(
+            "/auth/register",
+            json={
+                "first_name": "Phone",
+                "last_name": "User",
+                "phone_number": "8 (900) 000-00-11",
+                "email": "phone@example.test",
+                "password": "valid-password-123",
+            },
+        )
+        self.assertEqual(registration.status_code, 201, registration.text)
+
+        db = self.session_factory()
+        user = db.query(UserDB).filter(UserDB.email == "phone@example.test").first()
+        user_id = user.id
+        self.assertEqual(user.phone_number, "+79000000011")
+        db.close()
+
+        for phone in ("+7 900-000-00-11", "9000000011", "89000000011"):
+            with self.subTest(phone_format=phone):
+                login = self.client.post(
+                    "/auth/login",
+                    json={"identifier": phone, "password": "valid-password-123"},
+                )
+                self.assertEqual(login.status_code, 200, login.text)
+                self.assertEqual(login.json()["user"]["id"], user_id)
+
+        duplicate = self.client.post(
+            "/auth/register",
+            json={
+                "first_name": "Duplicate",
+                "last_name": "Phone",
+                "phone_number": "+7 900 000 00 11",
+                "email": "duplicate-phone@example.test",
+                "password": "valid-password-456",
+            },
+        )
+        self.assertEqual(duplicate.status_code, 409)
+
+        db = self.session_factory()
+        user = db.query(UserDB).filter(UserDB.id == user_id).first()
+        user.phone_number = "8 (900) 000-00-11"
+        db.commit()
+        db.close()
+        legacy_login = self.client.post(
+            "/auth/login",
+            json={
+                "identifier": "+7 900 000 00 11",
+                "password": "valid-password-123",
+            },
+        )
+        self.assertEqual(legacy_login.status_code, 200, legacy_login.text)
+        self.assertEqual(legacy_login.json()["user"]["id"], user_id)
 
     def test_recovery_is_generic_and_resets_password_with_one_time_code(self):
         registration = self.client.post(
@@ -497,6 +605,33 @@ class BackendFlowTests(unittest.TestCase):
         user, user_headers = self.register_client()
         admin_id, admin_headers = self.create_admin()
 
+        review_submission = self.client.post(
+            "/reviews",
+            headers=user_headers,
+            json={"text": "Отзыв для удаления", "rating": 5},
+        )
+        self.assertEqual(review_submission.status_code, 200, review_submission.text)
+        pending_reviews = self.client.get("/admin/reviews", headers=admin_headers)
+        self.assertEqual(pending_reviews.status_code, 200, pending_reviews.text)
+        review_id = pending_reviews.json()[0]["id"]
+        forbidden_review_delete = self.client.delete(
+            f"/admin/reviews/{review_id}",
+            headers=user_headers,
+        )
+        self.assertEqual(forbidden_review_delete.status_code, 403)
+        deleted_review = self.client.delete(
+            f"/admin/reviews/{review_id}",
+            headers=admin_headers,
+        )
+        self.assertEqual(deleted_review.status_code, 200, deleted_review.text)
+        self.assertNotIn(
+            review_id,
+            [
+                review["id"]
+                for review in self.client.get("/admin/reviews", headers=admin_headers).json()
+            ],
+        )
+
         self.assertEqual(self.client.get("/admin/users", headers=user_headers).status_code, 403)
         self.assertEqual(
             self.client.patch(
@@ -636,9 +771,20 @@ class BackendFlowTests(unittest.TestCase):
                 "name": "Проверка скидки",
                 "promo_type": "seasonal",
                 "discount_percent": 10,
+                "valid_from": "2026-12-01",
+                "valid_until": "2027-01-31",
             },
         )
         self.assertEqual(promotion.status_code, 201, promotion.text)
+        public_promotions = self.client.get("/promotions")
+        self.assertEqual(public_promotions.status_code, 200, public_promotions.text)
+        public_promotion = next(
+            item
+            for item in public_promotions.json()
+            if item["id"] == promotion.json()["id"]
+        )
+        self.assertEqual(public_promotion["valid_from"], "2026-12-01")
+        self.assertEqual(public_promotion["valid_until"], "2027-01-31")
         closed_promotion = self.client.patch(
             f"/admin/promotions/{promotion.json()['id']}",
             headers=admin_headers,
@@ -649,6 +795,59 @@ class BackendFlowTests(unittest.TestCase):
             promotion.json()["id"],
             [row["id"] for row in self.client.get("/promotions").json()],
         )
+
+        deletable_promotion = self.client.post(
+            "/admin/promotions",
+            headers=admin_headers,
+            json={
+                "name": "Удаляемая акция",
+                "promo_type": "seasonal",
+                "discount_fixed": 250,
+            },
+        )
+        self.assertEqual(deletable_promotion.status_code, 201, deletable_promotion.text)
+        purchase_record = UserMembershipDB(
+            user_id=user["id"],
+            membership_id=membership.json()["id"],
+            start_date=datetime.now().date(),
+            end_date=datetime.now(),
+            promo_id=deletable_promotion.json()["id"],
+            price_paid=2250,
+        )
+        db = self.session_factory()
+        db.add(purchase_record)
+        db.commit()
+        purchase_id = purchase_record.id
+        db.close()
+        membership_delete_after_purchase = self.client.delete(
+            f"/admin/memberships/{membership.json()['id']}",
+            headers=admin_headers,
+        )
+        self.assertEqual(membership_delete_after_purchase.status_code, 409)
+        forbidden_delete = self.client.delete(
+            f"/admin/promotions/{deletable_promotion.json()['id']}",
+            headers=user_headers,
+        )
+        self.assertEqual(forbidden_delete.status_code, 403)
+        deleted = self.client.delete(
+            f"/admin/promotions/{deletable_promotion.json()['id']}",
+            headers=admin_headers,
+        )
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertEqual(deleted.json()["message"], "Акция удалена")
+        db = self.session_factory()
+        preserved_purchase = db.query(UserMembershipDB).filter(
+            UserMembershipDB.id == purchase_id,
+        ).first()
+        self.assertIsNotNone(preserved_purchase)
+        self.assertIsNone(preserved_purchase.promo_id)
+        self.assertEqual(float(preserved_purchase.price_paid), 2250)
+        db.close()
+        direction_delete_blocked = self.client.delete(
+            f"/admin/directions/{direction['id']}",
+            headers=admin_headers,
+        )
+        self.assertEqual(direction_delete_blocked.status_code, 409)
 
         competition = self.client.post(
             "/admin/competitions",
@@ -696,6 +895,18 @@ class BackendFlowTests(unittest.TestCase):
             competition.json()["id"],
             [row["id"] for row in self.client.get("/competitions").json()],
         )
+        db = self.session_factory()
+        db.add(CompetitionRegistrationDB(
+            competition_id=competition.json()["id"],
+            user_id=user["id"],
+        ))
+        db.commit()
+        db.close()
+        registered_competition_delete = self.client.delete(
+            f"/admin/competitions/{competition.json()['id']}",
+            headers=admin_headers,
+        )
+        self.assertEqual(registered_competition_delete.status_code, 409)
 
         trial = self.client.post(
             "/trial",
@@ -717,6 +928,32 @@ class BackendFlowTests(unittest.TestCase):
         )
         self.assertEqual(updated_trial.status_code, 200, updated_trial.text)
         self.assertEqual(updated_trial.json()["status"], "CONFIRMED")
+        deleted_trial = self.client.delete(
+            f"/admin/trial/{trial_id}",
+            headers=admin_headers,
+        )
+        self.assertEqual(deleted_trial.status_code, 200, deleted_trial.text)
+        self.assertNotIn(
+            trial_id,
+            [
+                request["id"]
+                for request in self.client.get("/admin/trial", headers=admin_headers).json()
+            ],
+        )
+
+        db = self.session_factory()
+        db.add(BookingDB(user_id=user["id"], class_id=class_id))
+        db.commit()
+        db.close()
+        class_delete_blocked = self.client.delete(
+            f"/admin/classes/{class_id}",
+            headers=admin_headers,
+        )
+        self.assertEqual(class_delete_blocked.status_code, 409)
+        db = self.session_factory()
+        db.query(BookingDB).filter(BookingDB.class_id == class_id).delete()
+        db.commit()
+        db.close()
 
         cancelled = self.client.patch(
             f"/admin/classes/{class_id}",
@@ -739,6 +976,22 @@ class BackendFlowTests(unittest.TestCase):
             self.client.get("/auth/me", headers=user_headers).json()["role"],
             "client",
         )
+        deleted_trainer = self.client.delete(
+            f"/admin/trainers/{trainer['id']}",
+            headers=admin_headers,
+        )
+        self.assertEqual(deleted_trainer.status_code, 200, deleted_trainer.text)
+        class_after_trainer_delete = self.client.get("/admin/classes", headers=admin_headers)
+        self.assertEqual(class_after_trainer_delete.status_code, 200)
+        saved_class = next(
+            item for item in class_after_trainer_delete.json() if item["id"] == class_id
+        )
+        self.assertIsNone(saved_class["trainer_id"])
+        deleted_class = self.client.delete(
+            f"/admin/classes/{class_id}",
+            headers=admin_headers,
+        )
+        self.assertEqual(deleted_class.status_code, 200, deleted_class.text)
         forbidden_role = self.client.patch(
             f"/admin/users/{user['id']}/role",
             headers=admin_headers,
@@ -761,6 +1014,258 @@ class BackendFlowTests(unittest.TestCase):
 
         user, _ = self.authenticate("bootstrapped@example.test", "bootstrap-password-123")
         self.assertEqual(user["role"], "admin")
+
+    def test_support_conversations_are_private_and_admin_managed(self):
+        user, user_headers = self.register_client()
+        _, admin_headers = self.create_admin()
+        self.assertEqual(
+            self.client.post(
+                "/support/conversations",
+                json={"subject": "Тема", "message": "Первое сообщение"},
+            ).status_code,
+            401,
+        )
+
+        created = self.client.post(
+            "/support/conversations",
+            headers=user_headers,
+            json={
+                "subject": "  Вопрос по абонементу  ",
+                "message": "  Подскажите, пожалуйста  ",
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        conversation = created.json()
+        self.assertEqual(conversation["subject"], "Вопрос по абонементу")
+        self.assertEqual(conversation["status"], "OPEN")
+        admin_notifications = self.client.get(
+            "/users/me/notifications",
+            headers=admin_headers,
+        )
+        self.assertEqual(admin_notifications.status_code, 200)
+        self.assertEqual(
+            admin_notifications.json()[0]["type"],
+            "support_message",
+        )
+
+        own_messages = self.client.get(
+            f"/support/conversations/{conversation['id']}/messages",
+            headers=user_headers,
+        )
+        self.assertEqual(own_messages.status_code, 200, own_messages.text)
+        self.assertEqual(own_messages.json()[0]["body"], "Подскажите, пожалуйста")
+
+        _, other_headers = self.register_client(
+            phone="+70000000002",
+            email="other-support@example.test",
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/support/conversations/{conversation['id']}/messages",
+                headers=other_headers,
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/admin/support/conversations",
+                headers=user_headers,
+            ).status_code,
+            403,
+        )
+
+        inbox = self.client.get(
+            "/admin/support/conversations",
+            headers=admin_headers,
+        )
+        self.assertEqual(inbox.status_code, 200, inbox.text)
+        self.assertEqual(inbox.json()[0]["requester_name"], "Test Client")
+        self.assertEqual(
+            self.client.get(
+                "/support/conversations",
+                headers=admin_headers,
+            ).status_code,
+            403,
+        )
+
+        admin_reply = self.client.post(
+            f"/admin/support/conversations/{conversation['id']}/messages",
+            headers=admin_headers,
+            json={"body": "Ответ администрации"},
+        )
+        self.assertEqual(admin_reply.status_code, 201, admin_reply.text)
+        user_notifications = self.client.get(
+            "/users/me/notifications",
+            headers=user_headers,
+        )
+        self.assertEqual(user_notifications.status_code, 200)
+        self.assertEqual(
+            user_notifications.json()[0]["message"],
+            "Ответ администрации по обращению «Вопрос по абонементу».",
+        )
+        messages = self.client.get(
+            f"/support/conversations/{conversation['id']}/messages",
+            headers=user_headers,
+        )
+        self.assertEqual(
+            [message["sender_role"] for message in messages.json()],
+            ["client", "admin"],
+        )
+
+        closed = self.client.patch(
+            f"/admin/support/conversations/{conversation['id']}",
+            headers=admin_headers,
+            json={"status": "CLOSED"},
+        )
+        self.assertEqual(closed.status_code, 200, closed.text)
+        self.assertEqual(
+            self.client.post(
+                f"/support/conversations/{conversation['id']}/messages",
+                headers=user_headers,
+                json={"body": "Ещё вопрос"},
+            ).status_code,
+            409,
+        )
+        reopened = self.client.patch(
+            f"/admin/support/conversations/{conversation['id']}",
+            headers=admin_headers,
+            json={"status": "OPEN"},
+        )
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(
+            self.client.post(
+                f"/support/conversations/{conversation['id']}/messages",
+                headers=user_headers,
+                json={"body": "Спасибо"},
+            ).status_code,
+            201,
+        )
+        admin_notifications = self.client.get(
+            "/users/me/notifications",
+            headers=admin_headers,
+        )
+        self.assertEqual(
+            len(admin_notifications.json()),
+            2,
+        )
+
+    def test_support_attachments_are_limited_and_only_available_to_participants(self):
+        _, user_headers = self.register_client()
+        _, other_headers = self.register_client(
+            phone="+70000000002",
+            email="other-attachment@example.test",
+        )
+        _, admin_headers = self.create_admin()
+        conversation_response = self.client.post(
+            "/support/conversations",
+            headers=user_headers,
+            json={"subject": "Файлы", "message": "Первое сообщение"},
+        )
+        self.assertEqual(conversation_response.status_code, 201)
+        conversation_id = conversation_response.json()["id"]
+
+        with tempfile.TemporaryDirectory() as upload_dir:
+            with patch(
+                "src.backend.routers.support.SUPPORT_UPLOAD_DIR",
+                Path(upload_dir),
+            ):
+                user_upload = self.client.post(
+                    f"/support/conversations/{conversation_id}/messages/attachments",
+                    headers=user_headers,
+                    data={"body": "Фото с тренировки"},
+                    files=[
+                        ("files", ("progress.jpg", b"image-data", "image/jpeg")),
+                    ],
+                )
+                self.assertEqual(user_upload.status_code, 201, user_upload.text)
+                user_message = user_upload.json()
+                self.assertEqual(
+                    user_message["attachments"][0]["filename"],
+                    "progress.jpg",
+                )
+
+                download_url = user_message["attachments"][0]["download_url"]
+                self.assertEqual(
+                    self.client.get(download_url, headers=user_headers).content,
+                    b"image-data",
+                )
+                self.assertEqual(
+                    self.client.get(download_url, headers=admin_headers).content,
+                    b"image-data",
+                )
+                self.assertEqual(
+                    self.client.get(
+                        download_url,
+                        headers=other_headers,
+                    ).status_code,
+                    404,
+                )
+                self.assertEqual(
+                    self.client.get(download_url).status_code,
+                    401,
+                )
+
+                admin_upload = self.client.post(
+                    f"/admin/support/conversations/{conversation_id}/messages/attachments",
+                    headers=admin_headers,
+                    files=[
+                        ("files", ("reply.pdf", b"pdf-data", "application/pdf")),
+                    ],
+                )
+                self.assertEqual(admin_upload.status_code, 201, admin_upload.text)
+                self.assertEqual(admin_upload.json()["body"], "")
+                self.assertEqual(
+                    admin_upload.json()["attachments"][0]["filename"],
+                    "reply.pdf",
+                )
+                audio_upload = self.client.post(
+                    f"/admin/support/conversations/{conversation_id}/messages/attachments",
+                    headers=admin_headers,
+                    files=[
+                        ("files", ("warmup.mp3", b"audio-data", "audio/mpeg")),
+                    ],
+                )
+                self.assertEqual(audio_upload.status_code, 201, audio_upload.text)
+                self.assertEqual(
+                    audio_upload.json()["attachments"][0]["content_type"],
+                    "audio/mpeg",
+                )
+
+                with patch(
+                    "src.backend.routers.support.MAX_ATTACHMENT_BYTES",
+                    4,
+                ):
+                    oversized = self.client.post(
+                        f"/support/conversations/{conversation_id}/messages/attachments",
+                        headers=user_headers,
+                        files=[
+                            ("files", ("large.txt", b"12345", "text/plain")),
+                        ],
+                    )
+                self.assertEqual(oversized.status_code, 413, oversized.text)
+                unsupported = self.client.post(
+                    f"/support/conversations/{conversation_id}/messages/attachments",
+                    headers=user_headers,
+                    files=[
+                        ("files", ("program.exe", b"binary", "application/octet-stream")),
+                    ],
+                )
+                self.assertEqual(unsupported.status_code, 415, unsupported.text)
+                self.assertEqual(
+                    len(list(Path(upload_dir).iterdir())),
+                    3,
+                )
+
+    def test_environment_bootstrap_skips_when_admin_settings_are_empty(self):
+        config = {
+            "ADMIN_EMAIL": "",
+            "ADMIN_PASSWORD": "",
+            "ADMIN_PHONE_NUMBER": "",
+            "ADMIN_FIRST_NAME": "",
+            "ADMIN_LAST_NAME": "",
+        }
+        with patch.dict(os.environ, config):
+            bootstrap.bootstrap_admin_from_env()
 
 
 if __name__ == "__main__":

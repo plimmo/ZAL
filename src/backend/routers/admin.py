@@ -7,14 +7,19 @@ from sqlalchemy.orm import Session
 
 from src.backend.database import get_db
 from src.backend.models import (
+    AttendanceDB,
+    BookingDB,
     ClassDB,
     CompetitionDB,
+    CompetitionRegistrationDB,
     DirectionDB,
     MembershipDB,
     PromotionDB,
     TrainerDB,
     TrialRequestDB,
     UserDB,
+    UserMembershipDB,
+    UserMembershipDB,
 )
 from src.backend.security import require_admin
 
@@ -461,6 +466,37 @@ def update_trainer(
     return _trainer_payload(trainer)
 
 
+@router.delete("/trainers/{trainer_id}")
+def delete_trainer(
+    trainer_id: int,
+    db: Session = Depends(get_db),
+    admin: UserDB = Depends(require_admin),
+):
+    trainer = db.query(TrainerDB).filter(TrainerDB.id == trainer_id).first()
+    if trainer is None:
+        raise HTTPException(status_code=404, detail="Тренер не найден")
+
+    if trainer.user_id:
+        user = db.query(UserDB).filter(UserDB.id == trainer.user_id).first()
+        if user and user.role == "trainer":
+            other_profile = db.query(TrainerDB).filter(
+                TrainerDB.user_id == user.id,
+                TrainerDB.id != trainer.id,
+                TrainerDB.is_active.is_(True),
+            ).first()
+            if not other_profile:
+                user.role = "client"
+    db.query(ClassDB).filter(
+        ClassDB.trainer_id == trainer.id,
+    ).update(
+        {"trainer_id": None},
+        synchronize_session=False,
+    )
+    db.delete(trainer)
+    db.commit()
+    return {"message": "Профиль тренера удалён"}
+
+
 @router.get("/classes")
 def list_classes(
     db: Session = Depends(get_db),
@@ -544,6 +580,30 @@ def update_class(
     return _class_payload(item)
 
 
+@router.delete("/classes/{class_id}")
+def delete_class(
+    class_id: int,
+    db: Session = Depends(get_db),
+    admin: UserDB = Depends(require_admin),
+):
+    item = db.query(ClassDB).filter(ClassDB.id == class_id).first()
+    if item is None:
+        raise HTTPException(status_code=404, detail="Занятие не найдено")
+    if db.query(BookingDB).filter(BookingDB.class_id == class_id).first():
+        raise HTTPException(
+            status_code=409,
+            detail="У занятия есть записи клиентов. Отмените или архивируйте его вместо удаления.",
+        )
+    if db.query(AttendanceDB).filter(AttendanceDB.class_id == class_id).first():
+        raise HTTPException(
+            status_code=409,
+            detail="Для занятия сохранены посещения. Архивируйте его, чтобы сохранить историю.",
+        )
+    db.delete(item)
+    db.commit()
+    return {"message": "Занятие удалено"}
+
+
 @router.get("/memberships")
 def list_memberships(
     db: Session = Depends(get_db),
@@ -593,6 +653,27 @@ def update_membership(
     return item
 
 
+@router.delete("/memberships/{membership_id}")
+def delete_membership(
+    membership_id: int,
+    db: Session = Depends(get_db),
+    admin: UserDB = Depends(require_admin),
+):
+    item = db.query(MembershipDB).filter(MembershipDB.id == membership_id).first()
+    if item is None:
+        raise HTTPException(status_code=404, detail="Абонемент не найден")
+    if db.query(UserMembershipDB).filter(
+        UserMembershipDB.membership_id == membership_id,
+    ).first():
+        raise HTTPException(
+            status_code=409,
+            detail="По абонементу есть покупки. Архивируйте его, чтобы сохранить историю.",
+        )
+    db.delete(item)
+    db.commit()
+    return {"message": "Абонемент удалён"}
+
+
 @router.get("/directions")
 def list_directions(
     db: Session = Depends(get_db),
@@ -633,6 +714,32 @@ def update_direction(
     db.commit()
     db.refresh(item)
     return item
+
+
+@router.delete("/directions/{direction_id}")
+def delete_direction(
+    direction_id: int,
+    db: Session = Depends(get_db),
+    admin: UserDB = Depends(require_admin),
+):
+    item = db.query(DirectionDB).filter(DirectionDB.id == direction_id).first()
+    if item is None:
+        raise HTTPException(status_code=404, detail="Направление не найдено")
+
+    referenced = any((
+        db.query(MembershipDB.id).filter(MembershipDB.direction_id == direction_id).first(),
+        db.query(ClassDB.id).filter(ClassDB.direction_id == direction_id).first(),
+        db.query(CompetitionDB.id).filter(CompetitionDB.direction_id == direction_id).first(),
+        db.query(TrialRequestDB.id).filter(TrialRequestDB.direction_id == direction_id).first(),
+    ))
+    if referenced:
+        raise HTTPException(
+            status_code=409,
+            detail="Направление используется в других записях. Архивируйте его вместо удаления.",
+        )
+    db.delete(item)
+    db.commit()
+    return {"message": "Направление удалено"}
 
 
 @router.get("/promotions")
@@ -678,6 +785,27 @@ def update_promotion(
     db.commit()
     db.refresh(item)
     return item
+
+
+@router.delete("/promotions/{promotion_id}")
+def delete_promotion(
+    promotion_id: int,
+    db: Session = Depends(get_db),
+    admin: UserDB = Depends(require_admin),
+):
+    item = db.query(PromotionDB).filter(PromotionDB.id == promotion_id).first()
+    if item is None:
+        raise HTTPException(status_code=404, detail="Акция не найдена")
+
+    db.query(UserMembershipDB).filter(
+        UserMembershipDB.promo_id == promotion_id,
+    ).update(
+        {"promo_id": None},
+        synchronize_session=False,
+    )
+    db.delete(item)
+    db.commit()
+    return {"message": "Акция удалена"}
 
 
 @router.get("/competitions")
@@ -726,6 +854,27 @@ def update_competition(
     return item
 
 
+@router.delete("/competitions/{competition_id}")
+def delete_competition(
+    competition_id: int,
+    db: Session = Depends(get_db),
+    admin: UserDB = Depends(require_admin),
+):
+    item = db.query(CompetitionDB).filter(CompetitionDB.id == competition_id).first()
+    if item is None:
+        raise HTTPException(status_code=404, detail="Соревнование не найдено")
+    if db.query(CompetitionRegistrationDB).filter(
+        CompetitionRegistrationDB.competition_id == competition_id,
+    ).first():
+        raise HTTPException(
+            status_code=409,
+            detail="На соревнование уже зарегистрированы участники. Архивируйте его вместо удаления.",
+        )
+    db.delete(item)
+    db.commit()
+    return {"message": "Соревнование удалено"}
+
+
 @router.get("/trial")
 def list_trial_requests(
     db: Session = Depends(get_db),
@@ -747,3 +896,17 @@ def update_trial_status(
     item.status = request.status
     db.commit()
     return {"id": item.id, "status": item.status}
+
+
+@router.delete("/trial/{request_id}")
+def delete_trial_request(
+    request_id: int,
+    db: Session = Depends(get_db),
+    admin: UserDB = Depends(require_admin),
+):
+    item = db.query(TrialRequestDB).filter(TrialRequestDB.id == request_id).first()
+    if item is None:
+        raise HTTPException(status_code=404, detail="Заявка не найдена")
+    db.delete(item)
+    db.commit()
+    return {"message": "Заявка удалена"}

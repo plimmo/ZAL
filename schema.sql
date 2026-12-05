@@ -7,7 +7,7 @@ CREATE TABLE users (
     id SERIAL PRIMARY KEY,
     first_name VARCHAR(50) NOT NULL,
     last_name VARCHAR(50) NOT NULL,
-    phone_number VARCHAR(20) UNIQUE NOT NULL,
+    phone_number VARCHAR(20) UNIQUE,
     email VARCHAR(100) UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     role VARCHAR(20) NOT NULL DEFAULT 'client'
@@ -240,3 +240,41 @@ CREATE INDEX idx_user_memberships_user_status ON user_memberships(user_id, statu
 CREATE INDEX idx_attendance_membership ON attendance(user_membership_id);
 CREATE INDEX idx_training_goals_user ON training_goals(user_id, created_at);
 CREATE INDEX idx_goal_progress_goal_date ON training_goal_progress(goal_id, recorded_at);
+
+-- Обращения пользователей в поддержку
+CREATE TABLE support_conversations (
+    id SERIAL PRIMARY KEY,
+    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    subject VARCHAR(120) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'OPEN'
+        CONSTRAINT support_conversations_status_allowed
+        CHECK (status IN ('OPEN', 'CLOSED')),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_support_conversations_user_updated
+    ON support_conversations(user_id, updated_at);
+
+CREATE TABLE support_messages (
+    id SERIAL PRIMARY KEY,
+    conversation_id INT NOT NULL
+        REFERENCES support_conversations(id) ON DELETE CASCADE,
+    sender_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    body TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_support_messages_conversation_created
+    ON support_messages(conversation_id, created_at);
+
+CREATE TABLE support_attachments (
+    id SERIAL PRIMARY KEY,
+    message_id INT NOT NULL
+        REFERENCES support_messages(id) ON DELETE CASCADE,
+    original_name VARCHAR(255) NOT NULL,
+    stored_name VARCHAR(255) NOT NULL UNIQUE,
+    content_type VARCHAR(100) NOT NULL,
+    size INT NOT NULL CHECK (size > 0),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_support_attachments_message
+    ON support_attachments(message_id);

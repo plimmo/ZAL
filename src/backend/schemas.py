@@ -1,5 +1,5 @@
-from datetime import datetime
-from typing import Optional
+from datetime import date, datetime
+from typing import Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -60,8 +60,8 @@ class PromotionResponse(BaseModel):
     discount_fixed: Optional[float] = None
     promo_type: str
     is_active: bool
-    valid_from: Optional[str] = None
-    valid_until: Optional[str] = None
+    valid_from: Optional[date] = None
+    valid_until: Optional[date] = None
     class Config:
         from_attributes = True
 
@@ -233,3 +233,59 @@ class GoalProgressResponse(BaseModel):
     value: float
     note: Optional[str] = None
     recorded_at: datetime
+
+
+class SupportConversationCreateRequest(BaseModel):
+    subject: str = Field(min_length=1, max_length=120)
+    message: str = Field(min_length=1, max_length=5000)
+
+    @field_validator("subject", "message")
+    @classmethod
+    def normalize_support_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Поле не может быть пустым")
+        return normalized
+
+
+class SupportMessageCreateRequest(BaseModel):
+    body: str = Field(min_length=1, max_length=5000)
+
+    @field_validator("body")
+    @classmethod
+    def normalize_body(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Сообщение не может быть пустым")
+        return normalized
+
+
+class SupportConversationStatusRequest(BaseModel):
+    status: Literal["OPEN", "CLOSED"]
+
+
+class SupportConversationResponse(BaseModel):
+    id: int
+    user_id: int
+    subject: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+    requester_name: Optional[str] = None
+
+
+class SupportAttachmentResponse(BaseModel):
+    id: int
+    filename: str
+    content_type: str
+    size: int
+    download_url: str
+
+
+class SupportMessageResponse(BaseModel):
+    id: int
+    sender_name: str
+    sender_role: str
+    body: str
+    created_at: datetime
+    attachments: list[SupportAttachmentResponse] = Field(default_factory=list)

@@ -19,7 +19,7 @@ class UserDB(Base):
     id                = Column(Integer, primary_key=True, index=True)
     first_name        = Column(String(50),  nullable=False)
     last_name         = Column(String(50),  nullable=False)
-    phone_number      = Column(String(20),  unique=True, nullable=False)
+    phone_number      = Column(String(20),  unique=True)
     email             = Column(String(100), unique=True)
     password_hash     = Column(String(255), nullable=False)
     role              = Column(String(20),  nullable=False, default="client")
@@ -257,3 +257,62 @@ class LoginChallengeDB(Base):
     expires_at = Column(DateTime, nullable=False)
     attempts   = Column(Integer, nullable=False, default=0)
     consumed_at = Column(DateTime)
+
+
+class SupportConversationDB(Base):
+    __tablename__ = "support_conversations"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('OPEN', 'CLOSED')",
+            name="support_conversations_status_allowed",
+        ),
+        Index(
+            "idx_support_conversations_user_updated",
+            "user_id",
+            "updated_at",
+        ),
+    )
+    id         = Column(Integer, primary_key=True, index=True)
+    user_id    = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    subject    = Column(String(120), nullable=False)
+    status     = Column(String(20), nullable=False, default="OPEN")
+    created_at = Column(DateTime, nullable=False, default=utcnow)
+    updated_at = Column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class SupportMessageDB(Base):
+    __tablename__ = "support_messages"
+    __table_args__ = (
+        Index(
+            "idx_support_messages_conversation_created",
+            "conversation_id",
+            "created_at",
+        ),
+    )
+    id              = Column(Integer, primary_key=True, index=True)
+    conversation_id = Column(
+        Integer,
+        ForeignKey("support_conversations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    sender_id       = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    body            = Column(Text, nullable=False)
+    created_at      = Column(DateTime, nullable=False, default=utcnow)
+
+
+class SupportAttachmentDB(Base):
+    __tablename__ = "support_attachments"
+    __table_args__ = (
+        Index("idx_support_attachments_message", "message_id"),
+    )
+    id            = Column(Integer, primary_key=True, index=True)
+    message_id    = Column(
+        Integer,
+        ForeignKey("support_messages.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    original_name = Column(String(255), nullable=False)
+    stored_name   = Column(String(255), nullable=False, unique=True)
+    content_type  = Column(String(100), nullable=False)
+    size          = Column(Integer, nullable=False)
+    created_at    = Column(DateTime, nullable=False, default=utcnow)

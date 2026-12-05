@@ -87,6 +87,12 @@ def require_admin(user: UserDB = Depends(get_current_user)) -> UserDB:
     return user
 
 
+def require_client(user: UserDB = Depends(get_current_user)) -> UserDB:
+    if user.role != "client":
+        raise HTTPException(status_code=403, detail="Действие доступно только пользователям")
+    return user
+
+
 def require_staff(user: UserDB = Depends(get_current_user)) -> UserDB:
     if user.role not in {"admin", "trainer"}:
         raise HTTPException(status_code=403, detail="Действие доступно только сотрудникам")

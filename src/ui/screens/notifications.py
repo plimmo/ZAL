@@ -5,6 +5,7 @@ NOTIF_ICONS = {
     "membership_expiry": (ft.Icons.CREDIT_CARD_OFF,  ft.Colors.RED_400),
     "booking_reminder":  (ft.Icons.ALARM,            ft.Colors.BLUE_300),
     "promo":             (ft.Icons.LOCAL_OFFER,       ft.Colors.AMBER_400),
+    "support_message":   (ft.Icons.SUPPORT_AGENT,     ft.Colors.BLUE_300),
     "system":            (ft.Icons.INFO_OUTLINE,      ft.Colors.GREY_400),
 }
 

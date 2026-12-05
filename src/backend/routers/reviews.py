@@ -67,3 +67,17 @@ def moderate_review(
     review.status = "APPROVED" if action == "approve" else "REJECTED"
     db.commit()
     return {"message": f"Отзыв {'одобрен' if action == 'approve' else 'отклонён'}"}
+
+
+@router.delete("/admin/reviews/{review_id}")
+def delete_review(
+    review_id: int,
+    db: Session = Depends(get_db),
+    admin: UserDB = Depends(require_admin),
+):
+    review = db.query(ReviewDB).filter(ReviewDB.id == review_id).first()
+    if review is None:
+        raise HTTPException(status_code=404, detail="Отзыв не найден")
+    db.delete(review)
+    db.commit()
+    return {"message": "Отзыв удалён"}

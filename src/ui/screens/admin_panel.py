@@ -2,10 +2,12 @@ import flet as ft
 from src.ui.helpers import (
     API_URL,
     api_get,
+    api_delete,
     api_patch,
     api_post,
     card,
     error_text,
+    matches_search,
     section_title,
     show_snack,
 )
@@ -72,8 +74,19 @@ FIELD_SPECS = {
     ],
 }
 
+DELETE_LABELS = {
+    "trainers": ("профиль тренера", "имя"),
+    "classes": ("занятие", "class_name"),
+    "memberships": ("абонемент", "name"),
+    "directions": ("направление", "name"),
+    "promotions": ("акцию", "name"),
+    "competitions": ("соревнование", "name"),
+    "trial": ("заявку на пробное занятие", "id"),
+}
+
 
 def build(page: ft.Page, view: ft.ListView):
+    records = {"items": [], "error": None}
     section_picker = ft.Dropdown(
         label="Раздел управления",
         value="users",
@@ -84,6 +97,11 @@ def build(page: ft.Page, view: ft.ListView):
         on_select=lambda e: load(e.control.value),
     )
     active_section = ["users"]
+    search_field = ft.TextField(
+        hint_text="Поиск по записям раздела",
+        prefix_icon=ft.Icons.SEARCH,
+        on_change=lambda e: render_records(),
+    )
 
     def field_value(kind, value):
         text = (value if value is not None else "")
@@ -196,6 +214,80 @@ def build(page: ft.Page, view: ft.ListView):
         show_snack(page, "Статус заявки обновлён")
         load("trial")
 
+    def archive_record(section, item):
+        archive_values = {
+            "trainers": {"is_active": False},
+            "classes": {"is_cancelled": True},
+            "memberships": {"is_active": False},
+            "directions": {"is_active": False},
+            "promotions": {"is_active": False},
+            "competitions": {"is_active": False},
+            "trial": {"status": "CANCELLED"},
+        }
+        _, err = api_patch(
+            f"{API_URL}/admin/{section}/{item['id']}",
+            archive_values[section],
+        )
+        if err:
+            show_snack(page, err, success=False)
+            return
+        page.pop_dialog()
+        show_snack(page, "Запись архивирована")
+        load(section)
+
+    def delete_record(section, item):
+        _, err = api_delete(f"{API_URL}/admin/{section}/{item['id']}")
+        if err:
+            page.pop_dialog()
+            show_snack(page, err, success=False)
+            return
+        page.pop_dialog()
+        show_snack(page, "Запись удалена")
+        load(section)
+
+    def confirm_record_removal(section, item):
+        label, name_key = DELETE_LABELS[section]
+        if name_key == "id":
+            record_name = f"№{item['id']}"
+        elif section == "trainers":
+            record_name = f"«{item['first_name']} {item['last_name']}»"
+        else:
+            record_name = f"«{item.get(name_key) or 'без названия'}»"
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Удаление записи"),
+            content=ft.Text(
+                f"Вы уверены, что хотите удалить {label} {record_name}?"
+            ),
+            actions=[
+                ft.TextButton(
+                    "Да",
+                    on_click=lambda e, s=section, row=item: delete_record(s, row),
+                ),
+                ft.TextButton(
+                    "Нет",
+                    on_click=lambda e: (page.pop_dialog(), page.update()),
+                ),
+                ft.TextButton(
+                    "Архивировать",
+                    on_click=lambda e, s=section, row=item: archive_record(s, row),
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        ))
+
+    def record_heading(section, item, title):
+        controls = [ft.Text(title, weight=ft.FontWeight.W_600, expand=True)]
+        if section in DELETE_LABELS:
+            controls.append(ft.IconButton(
+                icon=ft.Icons.CLOSE,
+                icon_color=ft.Colors.RED_400,
+                tooltip="Удалить или архивировать запись",
+                on_click=lambda e, s=section, row=item:
+                    confirm_record_removal(s, row),
+            ))
+        return ft.Row(controls, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
     def render_status_actions(section, item):
         if section == "users":
             actions = []
@@ -268,15 +360,16 @@ def build(page: ft.Page, view: ft.ListView):
                     weight=ft.FontWeight.W_600,
                 ),
                 ft.Text(f"Email: {item.get('email') or 'не указан'}"),
-                ft.Text(f"Телефон: {item['phone_number']}"),
+                ft.Text(f"Телефон: {item.get('phone_number') or 'не указан'}"),
                 ft.Text(f"Статус: {'заблокирован' if item['is_blocked'] else 'активен'}"),
                 ft.Row(render_status_actions(section, item), wrap=True),
             ])
         elif section == "trial":
             content = ft.Column([
-                ft.Text(
+                record_heading(
+                    section,
+                    item,
                     f"{item['first_name']} {item.get('last_name') or ''}".strip(),
-                    weight=ft.FontWeight.W_600,
                 ),
                 ft.Text(f"Телефон: {item['phone_number']} · Статус: {item['status']}"),
                 ft.Text(f"Дата: {item.get('desired_date') or 'не указана'}"),
@@ -284,13 +377,13 @@ def build(page: ft.Page, view: ft.ListView):
             ])
         else:
             controls = form_fields(section, item)
+            title = (
+                f"{item['first_name']} {item['last_name']}"
+                if section == "trainers"
+                else item.get("name") or item.get("class_name") or f"Запись #{item['id']}"
+            )
             content = ft.Column([
-                ft.Text(
-                    item.get("name")
-                    or item.get("class_name")
-                    or f"Тренер #{item['id']}",
-                    weight=ft.FontWeight.W_600,
-                ),
+                record_heading(section, item, title),
                 *controls.values(),
                 ft.Row([
                     ft.FilledButton(
@@ -303,22 +396,16 @@ def build(page: ft.Page, view: ft.ListView):
             ])
         return card(content)
 
-    def load(section=None):
-        if section:
-            active_section[0] = section
+    def render_records():
         section = active_section[0]
-        if section not in SECTIONS:
-            section = "users"
-            active_section[0] = section
-        section_picker.value = section
         view.controls.clear()
         view.controls.extend([
             section_title("Панель администратора"),
             section_picker,
+            search_field,
         ])
-        data, err = api_get(f"{API_URL}/admin/{section}")
-        if err:
-            view.controls.append(error_text(err))
+        if records["error"]:
+            view.controls.append(error_text(records["error"]))
             page.update()
             return
 
@@ -334,10 +421,36 @@ def build(page: ft.Page, view: ft.ListView):
                 ),
             ])))
 
-        if not data:
-            view.controls.append(ft.Text("Записей пока нет.", color=ft.Colors.GREY_500))
+        filtered_items = [
+            item for item in records["items"]
+            if matches_search(search_field.value, *item.values())
+        ]
+        if not filtered_items:
+            message = (
+                "Ничего не найдено."
+                if (search_field.value or "").strip()
+                else "Записей пока нет."
+            )
+            view.controls.append(ft.Text(message, color=ft.Colors.GREY_500))
         else:
-            view.controls.extend(render_record(section, item) for item in data)
+            view.controls.extend(
+                render_record(section, item) for item in filtered_items
+            )
         page.update()
+
+    def load(section=None):
+        if section:
+            if section != active_section[0]:
+                search_field.value = ""
+            active_section[0] = section
+        section = active_section[0]
+        if section not in SECTIONS:
+            section = "users"
+            active_section[0] = section
+        section_picker.value = section
+        data, err = api_get(f"{API_URL}/admin/{section}")
+        records["items"] = data if data else []
+        records["error"] = err
+        render_records()
 
     return load

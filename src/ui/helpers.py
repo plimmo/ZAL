@@ -1,5 +1,8 @@
-import flet as ft
+import io
 import os
+from os import PathLike
+
+import flet as ft
 import requests
 
 API_URL = os.getenv("ZAL_API_URL", "http://localhost:8000")
@@ -96,6 +99,15 @@ def section_title(text: str) -> ft.Text:
     return ft.Text(text, size=22, weight=ft.FontWeight.BOLD)
 
 
+def matches_search(query, *values) -> bool:
+    normalized_query = str(query or "").strip().casefold()
+    return not normalized_query or any(
+        normalized_query in str(value).casefold()
+        for value in values
+        if value is not None
+    )
+
+
 def admin_section_header(text: str, on_manage=None) -> ft.Row:
     controls = [section_title(text)]
     user = current_user()
@@ -106,6 +118,35 @@ def admin_section_header(text: str, on_manage=None) -> ft.Row:
         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
     )
+
+
+def confirm_delete_or_archive(
+    page: ft.Page,
+    question: str,
+    on_delete,
+    on_archive,
+):
+    def run_action(action):
+        def handle(e):
+            page.pop_dialog()
+            action()
+
+        return handle
+
+    page.show_dialog(ft.AlertDialog(
+        modal=True,
+        title=ft.Text("Удаление записи"),
+        content=ft.Text(question),
+        actions=[
+            ft.TextButton("Да", on_click=run_action(on_delete)),
+            ft.TextButton(
+                "Нет",
+                on_click=lambda e: (page.pop_dialog(), page.update()),
+            ),
+            ft.TextButton("Архивировать", on_click=run_action(on_archive)),
+        ],
+        actions_alignment=ft.MainAxisAlignment.END,
+    ))
 
 
 def card(content: ft.Control) -> ft.Card:
@@ -122,6 +163,59 @@ def api_get(url: str):
 
 def api_post(url: str, payload: dict):
     return _request("POST", url, payload)
+
+
+def api_post_files(
+    url: str,
+    payload: dict,
+    files: list[tuple[str, str | bytes | PathLike[str], str]],
+):
+    streams = []
+    try:
+        multipart_files = []
+        for filename, source, content_type in files:
+            if isinstance(source, bytes):
+                stream = io.BytesIO(source)
+            else:
+                stream = open(source, "rb")
+            streams.append(stream)
+            multipart_files.append((
+                "files",
+                (filename, stream, content_type),
+            ))
+        response = requests.post(
+            url,
+            data=payload,
+            files=multipart_files,
+            headers=_headers(),
+            timeout=(5, 120),
+        )
+    except (OSError, requests.RequestException) as ex:
+        return None, str(ex)
+    finally:
+        for stream in streams:
+            stream.close()
+
+    if not response.ok:
+        return None, _response_error(response)
+    try:
+        return response.json(), None
+    except ValueError as ex:
+        return None, f"Некорректный ответ API: {ex}"
+
+
+def api_get_bytes(url: str):
+    try:
+        response = requests.get(
+            url,
+            headers=_headers(),
+            timeout=(5, 60),
+        )
+    except requests.RequestException as ex:
+        return None, str(ex)
+    if not response.ok:
+        return None, _response_error(response)
+    return response.content, None
 
 
 def api_patch(url: str, payload=None, params=None):
