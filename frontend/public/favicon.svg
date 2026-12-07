@@ -1,4 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="18" fill="#f3dc28"/>
-  <path d="M17 20h30v6L27 43h20v7H16v-6l20-17H17z" fill="#101010"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <rect width="32" height="32" rx="8" fill="#F5C800"/>
+  <g stroke="#101010" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Гриф гантели -->
+    <line x1="10" y1="16" x2="22" y2="16"/>
+    <!-- Левый блин внешний -->
+    <rect x="5" y="12" width="3" height="8" rx="1.5" fill="#101010" stroke="none"/>
+    <!-- Левый блин внутренний -->
+    <rect x="8" y="13.5" width="2" height="5" rx="1" fill="#101010" stroke="none"/>
+    <!-- Правый блин внутренний -->
+    <rect x="22" y="13.5" width="2" height="5" rx="1" fill="#101010" stroke="none"/>
+    <!-- Правый блин внешний -->
+    <rect x="24" y="12" width="3" height="8" rx="1.5" fill="#101010" stroke="none"/>
+  </g>
 </svg>

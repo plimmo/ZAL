@@ -29,13 +29,14 @@ CREATE TABLE trainers (
     specialization TEXT,
     bio TEXT,
     photo_url VARCHAR(255),
-    is_active BOOLEAN DEFAULT TRUE
+    is_active BOOLEAN DEFAULT TRUE,
+    UNIQUE (first_name, last_name)
 );
 
 -- Направления (армрестлинг, йога, бокс и т.д.)
 CREATE TABLE directions (
     id SERIAL PRIMARY KEY,
-    name VARCHAR(100) NOT NULL,
+    name VARCHAR(100) NOT NULL UNIQUE,
     description TEXT,
     icon VARCHAR(50),
     color VARCHAR(20),

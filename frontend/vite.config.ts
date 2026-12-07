@@ -13,7 +13,7 @@ export default defineConfig(({ mode }) => {
         registerType: "autoUpdate",
         includeAssets: ["favicon.svg"],
         manifest: {
-          name: "ZAL — фитнес-клуб",
+          name: "ZAL — тренажёрный зал",
           short_name: "ZAL",
           description: "Тренировки, абонементы и цели в одном приложении",
           theme_color: "#101010",
@@ -47,7 +47,7 @@ export default defineConfig(({ mode }) => {
     ],
     server: {
       host: "0.0.0.0",
-      port: 5173,
+      port: 7878,
       strictPort: true,
       proxy: {
         "/api": {
