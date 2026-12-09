@@ -70,6 +70,35 @@ type Section =
   | "profile"
   | "admin";
 
+const VALID_SECTIONS: Section[] = [
+  "home",
+  "schedule",
+  "memberships",
+  "directions",
+  "trainers",
+  "promotions",
+  "reviews",
+  "events",
+  "goals",
+  "support",
+  "notifications",
+  "profile",
+  "admin",
+];
+
+const PRIVATE_SECTIONS: Section[] = [
+  "goals",
+  "support",
+  "notifications",
+  "profile",
+  "admin",
+];
+
+function getSectionFromHash(): Section {
+  const hash = window.location.hash.replace(/^#\/?/, "") as Section;
+  return VALID_SECTIONS.includes(hash) ? hash : "home";
+}
+
 type Toast = { text: string; tone: "success" | "error" };
 type AuthMode = "login" | "register" | "recovery";
 
@@ -142,8 +171,9 @@ function useRemote<T>(path: string, active = true) {
 }
 
 function App() {
-  const [section, setSection] = useState<Section>("home");
+  const [section, setSection] = useState<Section>(getSectionFromHash);
   const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(() => Boolean(getToken()));
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>("login");
   const [toast, setToast] = useState<Toast | null>(null);
@@ -181,21 +211,36 @@ function App() {
     return () => window.removeEventListener("keydown", handleShortcut);
   }, []);
 
-  useEffect(() => {
+useEffect(() => {
     let cancelled = false;
     async function restoreSession() {
-      if (!getToken()) return;
+      if (!getToken()) {
+        setAuthLoading(false);
+        return;
+      }
       try {
         const current = await request<User>("/auth/me");
         if (!cancelled) setUser(current);
       } catch {
         if (!cancelled) setToken(null);
+      } finally {
+        if (!cancelled) setAuthLoading(false);
       }
     }
     void restoreSession();
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setSection(getSectionFromHash());
+      setMenuOpen(false);
+      setSearch("");
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
   useEffect(() => {
@@ -242,10 +287,11 @@ function App() {
     notify(`С возвращением, ${nextUser.first_name}!`);
   }
 
-  function signOut() {
+function signOut() {
     setToken(null);
     setUser(null);
     setSection("home");
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
     notify("Вы вышли из аккаунта");
   }
 
@@ -253,9 +299,16 @@ function App() {
     setSection(next);
     setMenuOpen(false);
     setSearch("");
+    const nextHash = `#${next}`;
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
   }
 
-  const page = useMemo(() => {
+const page = useMemo(() => {
+    if (authLoading && PRIVATE_SECTIONS.includes(section)) {
+      return <LoadingLine />;
+    }
     const props = { user, notify, openAuth: () => setAuthOpen(true), search };
     switch (section) {
       case "home":
@@ -282,7 +335,7 @@ function App() {
       case "admin":
         return <AdminPage {...props} onNavigate={changeSection} />;
     }
-  }, [section, user, notify, search]);
+}, [authLoading, section, user, notify, search]);
 
   const visibleNavigation = navigation.filter((item) => {
     if (item.id === "goals" || item.id === "support") return Boolean(user);
@@ -374,11 +427,16 @@ function App() {
               Установить
             </button>
           )}
-          {user ? (
-            <button className="icon-button notification-button" onClick={() => changeSection("notifications")} aria-label="Уведомления">
-              <Bell size={19} />
-              {unread > 0 && <span className="notification-dot">{unread > 9 ? "9+" : unread}</span>}
-            </button>
+{user ? (
+            <>
+              <button className="icon-button notification-button" onClick={() => changeSection("notifications")} aria-label="Уведомления">
+                <Bell size={19} />
+                {unread > 0 && <span className="notification-dot">{unread > 9 ? "9+" : unread}</span>}
+              </button>
+              <button className="icon-button" onClick={signOut} title="Выйти" aria-label="Выйти из аккаунта">
+                <LogOut size={19} />
+              </button>
+            </>
           ) : (
             <button className="top-login" onClick={() => setAuthOpen(true)}>Войти</button>
           )}
