@@ -7,7 +7,7 @@ from src.backend.routers import (
     trainers, directions, promotions, memberships,
     classes, users, competitions, trial,
     reviews, attendance, notifications, balance, auth, goals, admin,
-    support,
+    support, ai,
 )
 from src.backend.bootstrap import bootstrap_admin_from_env
 from src.backend.security import validate_auth_config
@@ -62,3 +62,4 @@ app.include_router(auth.router)
 app.include_router(goals.router)
 app.include_router(admin.router)
 app.include_router(support.router)
+app.include_router(ai.router)
