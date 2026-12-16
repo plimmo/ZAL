@@ -38,6 +38,8 @@ ZAL состоит из API на FastAPI, базы данных PostgreSQL и д
 
 ### Установка и запуск приложения
 
+> **Важно:** перед запуском приложения убедитесь, что API уже запущен и работает. Flet-приложение при входе сразу обращается к `http://localhost:8000` — если бэкенд не отвечает, вы увидите ошибку `Connection aborted. RemoteDisconnected`.
+
 В новом окне PowerShell, также из корневой папки проекта:
 
 ```powershell
@@ -93,6 +95,48 @@ docker compose up --build -d api
 ```
 
 Если база уже обновлена предыдущими миграциями, примените `migrate_2026_12_support_attachments.sql` для таблицы вложений. Если база ещё не обновлялась, примените миграции по порядку: `migrate_2026_12_auth_memberships_goals.sql`, `migrate_2026_12_email_2fa_admin.sql`, `migrate_2026_12_competition_archive.sql`, `migrate_2026_12_support_chat.sql`, `migrate_2026_12_optional_phone.sql`, `migrate_2026_12_support_attachments.sql`. Миграции безопасны для повторного запуска, не удаляют пользователей, посещения или финансовую историю. Для новой базы, созданной из актуального `schema.sql`, миграции не нужны. Миграция необязательного телефона сохраняет номера уже зарегистрированных пользователей. Миграция не задаёт пароли существующим пользователям. Если пользователи создавались с тестовыми хешами из `dannye.sql`, они не смогут войти без установки новых паролей.
+
+## Устранение проблем со входом
+
+### Ошибка «Connection aborted. RemoteDisconnected»
+
+Flet-приложение не может подключиться к API. Убедитесь, что бэкенд запущен и в терминале с ним видна строка `Uvicorn running on http://127.0.0.1:8000`. Если нет — запустите его через `start_backend.bat` или командой `python -m uvicorn main:app --reload` из корневой папки, и только после этого открывайте приложение.
+
+### Ошибка «Неверный логин или пароль»
+
+Сначала проверьте, существует ли пользователь в базе:
+
+```powershell
+.\.venv\Scripts\python.exe -c "
+from src.backend.database import SessionLocal
+from src.backend.models import UserDB
+db = SessionLocal()
+u = db.query(UserDB).filter(UserDB.email == 'freeplimmo@gmail.com').first()
+if u:
+    print('Найден:', u.email, '| роль:', u.role, '| заблокирован:', u.is_blocked)
+else:
+    print('Пользователь не найден в БД')
+db.close()
+"
+```
+
+Замените `freeplimmo@gmail.com` на нужный email. Если пользователь найден, но войти не получается, сбросьте пароль напрямую через базу (замените `freeplimmo@gmail.com` и `новый_пароль` на нужные значения; пароль должен содержать не менее 10 символов):
+
+```powershell
+.\.venv\Scripts\python.exe -c "
+from src.backend.database import SessionLocal
+from src.backend.models import UserDB
+from src.backend.security import hash_password
+db = SessionLocal()
+u = db.query(UserDB).filter(UserDB.email == 'freeplimmo@gmail.com').first()
+u.password_hash = hash_password('новый_пароль')
+db.commit()
+print('Пароль обновлён')
+db.close()
+"
+```
+
+После этого войдите с новым паролем. Если пользователь не найден — проверьте, что при первом запуске API переменные `ADMIN_*` в `.env` были заполнены корректно, и перезапустите бэкенд.
 
 ## Структура проекта: `backend` и `ui`
 
