@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import { Component, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ErrorInfo, FormEvent, ReactNode } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -13,6 +13,7 @@ import {
   FileText,
   House,
   LogOut,
+  Moon,
   Menu,
   MessageCircle,
   Paperclip,
@@ -21,6 +22,7 @@ import {
   Send,
   ShieldCheck,
   Star,
+  Sun,
   Target,
   TicketPercent,
   Trophy,
@@ -54,6 +56,39 @@ import type {
   Trainer,
   User,
 } from "./types";
+
+class ErrorBoundary extends Component<
+  { children: ReactNode; fallback?: ReactNode },
+  { error: Error | null }
+> {
+  state = { error: null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("Render error:", error, info);
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        this.props.fallback ?? (
+          <div className="empty-state">
+            <span className="empty-icon"><CircleHelp size={22} /></span>
+            <strong>Не удалось загрузить страницу</strong>
+            <p>{(this.state.error as Error).message}</p>
+            <button
+              className="button button-outline"
+              onClick={() => this.setState({ error: null })}
+            >
+              Попробовать снова
+            </button>
+          </div>
+        )
+      );
+    }
+    return this.props.children;
+  }
+}
 
 type Section =
   | "home"
@@ -100,7 +135,7 @@ function getSectionFromHash(): Section {
 }
 
 type Toast = { text: string; tone: "success" | "error" };
-type AuthMode = "login" | "register" | "recovery";
+type AuthMode = "login" | "register" | "recovery" | "2fa";
 
 const navigation: { id: Section; label: string; icon: typeof House }[] = [
   { id: "home", label: "Обзор", icon: House },
@@ -180,6 +215,19 @@ function App() {
   const [search, setSearch] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [unread, setUnread] = useState(0);
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    return (localStorage.getItem("zal_theme") as "dark" | "light") ?? "dark";
+  });
+
+  useEffect(() => {
+    document.body.classList.toggle("light", theme === "light");
+    localStorage.setItem("zal_theme", theme);
+  }, [theme]);
+
+  function toggleTheme() {
+    setTheme((t) => (t === "dark" ? "light" : "dark"));
+  }
+
   const [installPrompt, setInstallPrompt] = useState<{
     prompt: () => Promise<void>;
     userChoice: Promise<{ outcome: string }>;
@@ -383,7 +431,7 @@ const page = useMemo(() => {
           </div>
           {user ? (
             <button className="sidebar-profile" onClick={() => changeSection("profile")}>
-              <span className="avatar">{user.first_name[0]}{user.last_name[0]}</span>
+              <span className="avatar">{user.first_name?.[0] ?? ""}{user.last_name?.[0] ?? ""}</span>
               <span className="sidebar-user-copy">
                 <strong>{user.first_name} {user.last_name}</strong>
                 <small>{isAdmin ? "Администратор" : "Участник клуба"}</small>
@@ -427,7 +475,10 @@ const page = useMemo(() => {
               Установить
             </button>
           )}
-{user ? (
+          <button className="theme-toggle" onClick={toggleTheme} aria-label={theme === "dark" ? "Включить светлую тему" : "Включить тёмную тему"} title={theme === "dark" ? "Светлая тема" : "Тёмная тема"}>
+            {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+          </button>
+          {user ? (
             <>
               <button className="icon-button notification-button" onClick={() => changeSection("notifications")} aria-label="Уведомления">
                 <Bell size={19} />
@@ -442,7 +493,7 @@ const page = useMemo(() => {
           )}
         </header>
 
-        <main className="page-content">{page}</main>
+        <main className="page-content"><ErrorBoundary>{page}</ErrorBoundary></main>
         <footer className="footer">
           <span>© {new Date().getFullYear()} ZAL</span>
           <span>Сильнее, чем вчера<span className="footer-dot">.</span></span>
@@ -698,6 +749,104 @@ function MembershipsPage({ user, notify, openAuth, search }: PageProps) {
   );
 }
 
+type AiMessage = { role: "user" | "assistant"; content: string };
+
+function TrainerAiChat({ onHighlight }: { onHighlight: (ids: number[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const [messages, setMessages] = useState<AiMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  async function send() {
+    const text = input.trim();
+    if (!text || loading) return;
+    setInput("");
+    setError("");
+    const next: AiMessage[] = [...messages, { role: "user", content: text }];
+    setMessages(next);
+    setLoading(true);
+    try {
+      const result = await request<{ reply: string; trainer_ids: number[] }>("/ai/trainer-chat", {
+        method: "POST",
+        body: jsonBody({ messages: next }),
+      });
+      setMessages([...next, { role: "assistant", content: result.reply }]);
+      onHighlight(result.trainer_ids);
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function reset() {
+    setMessages([]);
+    setError("");
+    setInput("");
+    onHighlight([]);
+  }
+
+  return (
+    <div className="ai-chat-widget">
+      <button className="ai-chat-toggle" onClick={() => setOpen((o) => !o)}>
+        <span className="ai-chat-toggle-icon">✦</span>
+        <span>Подобрать тренера с помощью AI</span>
+        <span className="ai-chat-toggle-arrow">{open ? "↑" : "↓"}</span>
+      </button>
+      {open && (
+        <div className="ai-chat-body">
+          <div className="ai-chat-messages">
+            {messages.length === 0 && (
+              <div className="ai-chat-hint">
+                Напишите что хотите тренировать — например, «хочу качать ноги и спину» или «ищу тренера по йоге для начинающих».
+              </div>
+            )}
+            {messages.map((msg, i) => (
+              <div key={i} className={`ai-msg ai-msg-${msg.role}`}>
+                <span className="ai-msg-label">{msg.role === "user" ? "Вы" : "AI"}</span>
+                <p>{msg.content}</p>
+              </div>
+            ))}
+            {loading && (
+              <div className="ai-msg ai-msg-assistant ai-msg-loading">
+                <span className="ai-msg-label">AI</span>
+                <p>Подбираю тренера<span className="ai-dots"><span /><span /><span /></span></p>
+              </div>
+            )}
+            {error && <div className="ai-chat-error">{error}</div>}
+            <div ref={bottomRef} />
+          </div>
+          <div className="ai-chat-input-row">
+            <input
+              className="ai-chat-input"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }}
+              placeholder="Что хотите тренировать?"
+              disabled={loading}
+              maxLength={500}
+            />
+            <button className="button button-yellow button-small" onClick={() => void send()} disabled={loading || !input.trim()}>
+              <Send size={15} />
+            </button>
+            {messages.length > 0 && (
+              <button className="button button-quiet button-small" onClick={reset} title="Начать заново">
+                <X size={15} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CatalogPage({ section, user, notify, openAuth, search }: PageProps & { section: "directions" | "trainers" | "promotions" | "events" }) {
   const config = {
     directions: { path: "/directions", eyebrow: "ДВИГАЙСЯ ПО-СВОЕМУ", title: "Направления", description: "Найди тренировку, которая заряжает именно тебя." },
@@ -707,27 +856,23 @@ function CatalogPage({ section, user, notify, openAuth, search }: PageProps & { 
   }[section];
   const { data, loading, error, reload } = useRemote<Array<Direction | Trainer | Promotion | Competition>>(config.path);
   const filtered = (data ?? []).filter((item) => JSON.stringify(item).toLowerCase().includes(search.toLowerCase()));
+  const [highlightedIds, setHighlightedIds] = useState<Set<number>>(new Set());
 
   async function join(eventId: number) {
-    if (!user) {
-      openAuth();
-      return;
-    }
+    if (!user) { openAuth(); return; }
     try {
-      const result = await request<{ message: string }>("/competitions/register", {
-        method: "POST",
-        body: jsonBody({ competition_id: eventId }),
-      });
+      const result = await request<{ message: string }>("/competitions/register", { method: "POST", body: jsonBody({ competition_id: eventId }) });
       notify(result.message);
       void reload();
-    } catch (error) {
-      notify(errorText(error), "error");
-    }
+    } catch (error) { notify(errorText(error), "error"); }
   }
 
   return (
     <>
       <PageHeading eyebrow={config.eyebrow} title={config.title} description={config.description} />
+      {section === "trainers" && (
+        <TrainerAiChat onHighlight={(ids) => setHighlightedIds(new Set(ids))} />
+      )}
       {loading && <LoadingLine />}
       {error && <InlineError message={error} />}
       <div className={`catalog-grid catalog-${section}`}>
@@ -739,15 +884,17 @@ function CatalogPage({ section, user, notify, openAuth, search }: PageProps & { 
           if (section === "trainers") {
             const trainer = item as Trainer;
             const photoUrl = trainer.photo_url ? apiUrl(trainer.photo_url) : "";
-            return <article className="trainer-card" key={trainer.id}><div className="trainer-photo">{photoUrl ? <img src={photoUrl} alt={`${trainer.first_name} ${trainer.last_name}`} /> : <span>{trainer.first_name[0]}{trainer.last_name[0]}</span>}<div className="trainer-photo-mark">ZAL COACH</div></div><div className="trainer-copy"><div className="eyebrow">ТРЕНЕР · ZAL</div><h2>{trainer.first_name} {trainer.last_name}</h2><strong>{trainer.specialization || "Персональные тренировки"}</strong><p>{trainer.bio || "Поможет поставить цель и двигаться к ней шаг за шагом."}</p></div></article>;
+            const initials = `${trainer.first_name?.[0] ?? ""}${trainer.last_name?.[0] ?? ""}` || "?";
+            const highlighted = highlightedIds.has(trainer.id);
+            return <article className={`trainer-card ${highlighted ? "trainer-card-highlighted" : ""}`} key={trainer.id}><div className="trainer-photo">{photoUrl ? <img src={photoUrl} alt={`${trainer.first_name} ${trainer.last_name}`} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} /> : <span>{initials}</span>}<div className="trainer-photo-mark">ZAL COACH</div></div><div className="trainer-copy"><h2>{trainer.first_name} {trainer.last_name}</h2><strong>{trainer.specialization || "Персональные тренировки"}</strong><p>{trainer.bio || "Поможет поставить цель и двигаться к ней шаг за шагом."}</p></div></article>;
           }
           if (section === "promotions") {
             const promotion = item as Promotion;
             const discount = promotion.discount_percent != null ? `${promotion.discount_percent}%` : promotion.discount_fixed != null ? `${formatPrice(promotion.discount_fixed)} ₽` : "ZAL";
-            return <article className="promotion-card" key={promotion.id}><div className="promotion-disc">{discount}</div><div className="promotion-copy"><div className="eyebrow">ПРЕДЛОЖЕНИЕ КЛУБА</div><h2>{promotion.name}</h2><p>{promotion.description || "Узнай подробности у администратора клуба."}</p><span className="promotion-valid">{promotion.valid_until ? `До ${formatDate(promotion.valid_until)}` : "Пока действует акция"}</span></div></article>;
+            return <article className="promotion-card" key={promotion.id}><div className="promotion-disc">{discount}</div><div className="promotion-copy"><h2>{promotion.name}</h2><p>{promotion.description || "Узнай подробности у администратора клуба."}</p><span className="promotion-valid">{promotion.valid_until ? `До ${formatDate(promotion.valid_until)}` : "Пока действует акция"}</span></div></article>;
           }
           const competition = item as Competition;
-          return <article className="event-card" key={competition.id}><div className="event-date"><span>{new Intl.DateTimeFormat("ru-RU", { month: "short" }).format(new Date(competition.event_date)).replace(".", "")}</span><strong>{new Intl.DateTimeFormat("ru-RU", { day: "2-digit" }).format(new Date(competition.event_date))}</strong></div><div className="event-copy"><div className="eyebrow">{competition.is_open ? "РЕГИСТРАЦИЯ ОТКРЫТА" : "СОБЫТИЕ КЛУБА"}</div><h2>{competition.name}</h2><p>{competition.description || "Подробности можно узнать у команды клуба."}</p></div><button className="button button-outline button-small" disabled={!competition.is_open} onClick={() => void join(competition.id)}>{competition.is_open ? "Участвовать" : "Закрыта"}</button></article>;
+          return <article className="event-card" key={competition.id}><div className="event-date"><span>{new Intl.DateTimeFormat("ru-RU", { month: "short" }).format(new Date(competition.event_date)).replace(".", "")}</span><strong>{new Intl.DateTimeFormat("ru-RU", { day: "2-digit" }).format(new Date(competition.event_date))}</strong></div><div className="event-copy"><h2>{competition.name}</h2><p>{competition.description || "Подробности можно узнать у команды клуба."}</p></div><button className="button button-outline button-small" disabled={!competition.is_open} onClick={() => void join(competition.id)}>{competition.is_open ? "Участвовать" : "Закрыта"}</button></article>;
         })}
       </div>
       {!loading && !filtered.length && <EmptyState title="Пока здесь пусто" note="Попробуй изменить запрос или загляни позже." />}
@@ -1067,8 +1214,110 @@ function NotificationsPage({ user, notify, openAuth, onChanged, search }: PagePr
 function ProfilePage({ user, notify, openAuth }: PageProps) {
   const { data: profile, loading, error } = useRemote<Profile>("/users/me/profile", Boolean(user));
   const { data: balance } = useRemote<{ amount: number }>("/users/me/balance", Boolean(user));
+  const [twofaLoading, setTwofaLoading] = useState(false);
+  const [twofaEnabled, setTwofaEnabled] = useState<boolean | null>(null);
+
+  // Синхронизируем локальное состояние с пришедшим из user
+  const currentTwofa = twofaEnabled !== null ? twofaEnabled : (user?.twofa_enabled ?? false);
+
+  async function toggleTwofa() {
+    setTwofaLoading(true);
+    try {
+      const result = await request<{ twofa_enabled: boolean; message: string }>("/auth/2fa/toggle", { method: "POST" });
+      setTwofaEnabled(result.twofa_enabled);
+      notify(result.message);
+    } catch (caught) {
+      notify(errorText(caught), "error");
+    } finally {
+      setTwofaLoading(false);
+    }
+  }
+
   if (!user) return <LoginPrompt title="Личный кабинет" description="Войди, чтобы посмотреть свои абонементы, баланс и занятия." openAuth={openAuth} />;
-  return <><PageHeading eyebrow="ТВОЙ АККАУНТ" title="Личный кабинет" description="Информация о профиле и твоей активности в клубе." />{loading && <LoadingLine />}{error && <InlineError message={error} />}<div className="profile-layout"><section className="panel profile-card"><div className="profile-avatar">{user.first_name[0]}{user.last_name[0]}</div><div className="eyebrow">УЧАСТНИК ZAL</div><h2>{user.first_name} {user.last_name}</h2><p>{user.email}</p>{user.phone_number && <p>{user.phone_number}</p>}<span className="profile-role"><ShieldCheck size={14} />{user.role === "admin" ? "Администратор" : "Аккаунт клуба"}</span></section><section className="panel profile-info"><div className="panel-heading"><div><div className="eyebrow">АКТИВНОСТЬ</div><h2>Твоя статистика</h2></div><Dumbbell size={19} /></div><div className="profile-stat-line"><span>Посещено тренировок</span><strong>{profile?.attended_count ?? 0}</strong></div><div className="profile-stat-line"><span>Баланс</span><strong>{formatPrice(balance?.amount ?? 0)} ₽</strong></div><div className="eyebrow membership-subheading">АКТИВНЫЕ АБОНЕМЕНТЫ</div>{profile?.active_memberships.length ? profile.active_memberships.map((membership) => <div className="profile-membership" key={membership.user_membership_id}><span><TicketPercent size={16} /></span><div><strong>{membership.name}</strong><small>До {formatDate(membership.end_date)}{membership.visits_remaining != null && ` · осталось ${membership.visits_remaining} посещений`}</small></div></div>) : <div className="profile-empty">Нет активного абонемента. <button className="text-button" onClick={() => notify("Открой раздел «Абонементы», чтобы посмотреть тарифы.")}>Посмотреть тарифы <ArrowRight size={14} /></button></div>}</section></div><section className="panel booked-panel"><div className="panel-heading"><div><div className="eyebrow">В ТВОЁМ КАЛЕНДАРЕ</div><h2>Предстоящие занятия</h2></div><CalendarDays size={19} /></div>{profile?.booked_classes.length ? profile.booked_classes.map((item) => <div className="booked-row" key={item.id}><span className="booked-date">{formatDate(item.start_time)}</span><strong>{item.class_name}</strong><span>{item.instructor_name}</span><span>{formatDateTime(item.start_time)}</span></div>) : <EmptyState title="Пока нет записей" note="Выбери тренировку в расписании — и она появится здесь." />}</section></>;
+  return (
+    <>
+      <PageHeading eyebrow="ТВОЙ АККАУНТ" title="Личный кабинет" description="Информация о профиле и твоей активности в клубе." />
+      {loading && <LoadingLine />}
+      {error && <InlineError message={error} />}
+      <div className="profile-layout">
+        <section className="panel profile-card">
+          <div className="profile-avatar">{user.first_name?.[0] ?? ""}{user.last_name?.[0] ?? ""}</div>
+          <div className="eyebrow">УЧАСТНИК ZAL</div>
+          <h2>{user.first_name} {user.last_name}</h2>
+          <p>{user.email}</p>
+          {user.phone_number && <p>{user.phone_number}</p>}
+          <span className="profile-role"><ShieldCheck size={14} />{user.role === "admin" ? "Администратор" : "Аккаунт клуба"}</span>
+        </section>
+        <section className="panel profile-info">
+          <div className="panel-heading">
+            <div><div className="eyebrow">АКТИВНОСТЬ</div><h2>Твоя статистика</h2></div>
+            <Dumbbell size={19} />
+          </div>
+          <div className="profile-stat-line"><span>Посещено тренировок</span><strong>{profile?.attended_count ?? 0}</strong></div>
+          <div className="profile-stat-line"><span>Баланс</span><strong>{formatPrice(balance?.amount ?? 0)} ₽</strong></div>
+          <div className="eyebrow membership-subheading">АКТИВНЫЕ АБОНЕМЕНТЫ</div>
+          {profile?.active_memberships.length
+            ? profile.active_memberships.map((membership) => (
+                <div className="profile-membership" key={membership.user_membership_id}>
+                  <span><TicketPercent size={16} /></span>
+                  <div>
+                    <strong>{membership.name}</strong>
+                    <small>До {formatDate(membership.end_date)}{membership.visits_remaining != null && ` · осталось ${membership.visits_remaining} посещений`}</small>
+                  </div>
+                </div>
+              ))
+            : (
+              <div className="profile-empty">
+                Нет активного абонемента.{" "}
+                <button className="text-button" onClick={() => notify("Открой раздел «Абонементы», чтобы посмотреть тарифы.")}>
+                  Посмотреть тарифы <ArrowRight size={14} />
+                </button>
+              </div>
+            )
+          }
+        </section>
+      </div>
+      <section className="panel profile-security">
+        <div className="panel-heading">
+          <div><div className="eyebrow">БЕЗОПАСНОСТЬ</div><h2>Двухфакторная аутентификация</h2></div>
+          <ShieldCheck size={19} />
+        </div>
+        <p>При входе на указанный email будет отправлен одноразовый код подтверждения. Это защищает аккаунт даже если пароль окажется скомпрометирован.</p>
+        <div className="twofa-row">
+          <div className="twofa-status">
+            <span className={`status-pill ${currentTwofa ? "status-open" : "status-closed"}`}>
+              {currentTwofa ? "Включена" : "Выключена"}
+            </span>
+            <span className="twofa-email">{user.email}</span>
+          </div>
+          <button
+            className={`button ${currentTwofa ? "button-quiet" : "button-yellow"} button-small`}
+            onClick={() => void toggleTwofa()}
+            disabled={twofaLoading}
+          >
+            {twofaLoading ? "Подождите..." : currentTwofa ? "Выключить" : "Включить 2FA"}
+          </button>
+        </div>
+      </section>
+      <section className="panel booked-panel">
+        <div className="panel-heading">
+          <div><div className="eyebrow">В ТВОЁМ КАЛЕНДАРЕ</div><h2>Предстоящие занятия</h2></div>
+          <CalendarDays size={19} />
+        </div>
+        {profile?.booked_classes.length
+          ? profile.booked_classes.map((item) => (
+              <div className="booked-row" key={item.id}>
+                <span className="booked-date">{formatDate(item.start_time)}</span>
+                <strong>{item.class_name}</strong>
+                <span>{item.instructor_name}</span>
+                <span>{formatDateTime(item.start_time)}</span>
+              </div>
+            ))
+          : <EmptyState title="Пока нет записей" note="Выбери тренировку в расписании — и она появится здесь." />
+        }
+      </section>
+    </>
+  );
 }
 
 function AdminPage({ user, notify, openAuth, onNavigate, search }: PageProps) {
@@ -1145,7 +1394,7 @@ function AdminPage({ user, notify, openAuth, onNavigate, search }: PageProps) {
           {users.error && <InlineError message={users.error} />}
           {visibleUsers.map((account) => (
             <div className="admin-user-row" key={account.id}>
-              <span className="avatar">{account.first_name[0]}{account.last_name[0]}</span>
+              <span className="avatar">{account.first_name?.[0] ?? ""}{account.last_name?.[0] ?? ""}</span>
               <div className="admin-user-copy"><strong>{account.first_name} {account.last_name}</strong><small>{account.email} · {account.role}</small></div>
               <span className={`status-pill ${account.is_blocked ? "status-closed" : "status-open"}`}>{account.is_blocked ? "Заблокирован" : "Активен"}</span>
               <button className="button button-quiet button-small" onClick={() => void toggleBlock(account)}>{account.is_blocked ? "Разблокировать" : "Заблокировать"}</button>
@@ -1183,6 +1432,15 @@ function AuthModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [challengeId, setChallengeId] = useState("");
+  const [twoFaMessage, setTwoFaMessage] = useState("");
+
+  function switchMode(next: AuthMode) {
+    setLocalMode(next);
+    setMode(next);
+    setError("");
+    setChallengeId("");
+    setTwoFaMessage("");
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1208,12 +1466,11 @@ function AuthModal({
             }),
           });
           notify(`Логин: ${result.login}. ${result.message}`);
-          setChallengeId("");
-          setLocalMode("login");
-          setMode("login");
+          switchMode("login");
         }
         return;
       }
+
       if (mode === "register") {
         await request("/auth/register", {
           method: "POST",
@@ -1226,15 +1483,40 @@ function AuthModal({
           }),
         });
         notify("Аккаунт создан — теперь войди с email и паролем");
-        setLocalMode("login");
-        setMode("login");
+        switchMode("login");
         return;
       }
-      const result = await request<{ access_token: string; user: User }>("/auth/login", {
+
+      if (mode === "2fa") {
+        const result = await request<{ access_token: string; user: User }>("/auth/login/verify", {
+          method: "POST",
+          body: jsonBody({ challenge_id: challengeId, code: form.get("code") }),
+        });
+        await onSuccess(result.user, result.access_token);
+        return;
+      }
+
+      // mode === "login"
+      const result = await request<{
+        access_token?: string;
+        user?: User;
+        twofa_required?: boolean;
+        challenge_id?: string;
+        message?: string;
+      }>("/auth/login", {
         method: "POST",
         body: jsonBody({ identifier: form.get("identifier"), password: form.get("password") }),
       });
-      await onSuccess(result.user, result.access_token);
+
+      if (result.twofa_required && result.challenge_id) {
+        setChallengeId(result.challenge_id);
+        setTwoFaMessage(result.message ?? "Код подтверждения отправлен на вашу почту.");
+        setLocalMode("2fa");
+        setMode("2fa");
+        return;
+      }
+
+      await onSuccess(result.user!, result.access_token!);
     } catch (caught) {
       setError(errorText(caught));
     } finally {
@@ -1242,7 +1524,103 @@ function AuthModal({
     }
   }
 
-  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title"><button className="modal-close icon-button" onClick={onClose} aria-label="Закрыть"><X size={19} /></button><div className="auth-brand"><span className="brand-mark"><Dumbbell size={16} strokeWidth={2} /></span><span className="eyebrow">ZAL</span></div><div className="eyebrow">{mode === "login" ? "СНОВА РАДЫ ТЕБЯ ВИДЕТЬ" : mode === "register" ? "ДОБРО ПОЖАЛОВАТЬ В КЛУБ" : "ВОССТАНОВЛЕНИЕ ДОСТУПА"}</div><h2 id="auth-title">{mode === "login" ? "Войти в аккаунт" : mode === "register" ? "Создать аккаунт" : "Восстановить доступ"}</h2><p>{mode === "login" ? "Продолжай свой путь к результату." : mode === "register" ? "Твои тренировки и цели — в одном месте." : challengeId ? "Введи код из письма и придумай новый пароль." : "Укажи email, который использовал при регистрации."}</p><form className="auth-form" onSubmit={(event) => void submit(event)}>{mode === "register" && <><label>Имя<input name="first_name" autoComplete="given-name" required maxLength={50} /></label><label>Фамилия<input name="last_name" autoComplete="family-name" required maxLength={50} /></label><label>Email<input name="email" type="email" autoComplete="email" required /></label><label>Телефон <span className="optional-label">необязательно</span><input name="phone_number" type="tel" autoComplete="tel" placeholder="+7 ..." /></label></>}{mode === "login" && <label>Email или телефон<input name="identifier" autoComplete="username" required /></label>}{mode === "recovery" && !challengeId && <label>Email<input name="email" type="email" autoComplete="email" required /></label>}{mode === "recovery" && challengeId && <><label>Код из письма<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required /></label><label>Новый пароль<input name="new_password" type="password" autoComplete="new-password" minLength={10} required /><small className="field-hint">Не менее 10 символов</small></label></>}{mode !== "recovery" && <label>Пароль<input name="password" type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={mode === "register" ? 10 : 1} required />{mode === "register" && <small className="field-hint">Не менее 10 символов</small>}</label>}{error && <InlineError message={error} />}<button className="button button-yellow button-wide" type="submit" disabled={loading}>{loading ? "Подождите..." : mode === "login" ? "Войти" : mode === "register" ? "Зарегистрироваться" : challengeId ? "Изменить пароль" : "Отправить код"} <ArrowRight size={16} /></button></form><div className="auth-switch">{mode === "login" ? "Ещё нет аккаунта?" : mode === "register" ? "Уже зарегистрирован?" : "Вспомнил пароль?"}<button onClick={() => { const next: AuthMode = mode === "login" ? "register" : "login"; setLocalMode(next); setMode(next); setError(""); setChallengeId(""); }}>{mode === "login" ? "Создать аккаунт" : "Войти"}</button></div>{mode === "login" && <button className="recovery-link" onClick={() => { setLocalMode("recovery"); setMode("recovery"); setError(""); }}>Забыли пароль или логин?</button>}{mode === "recovery" && challengeId && <button className="recovery-link" onClick={() => setChallengeId("")}>Отправить запрос повторно</button>}<div className="auth-secure"><ShieldCheck size={14} /> Твои данные защищены</div></section></div>;
+  const eyebrow =
+    mode === "login" ? "СНОВА РАДЫ ТЕБЯ ВИДЕТЬ"
+    : mode === "register" ? "ДОБРО ПОЖАЛОВАТЬ В КЛУБ"
+    : mode === "2fa" ? "ПОДТВЕРЖДЕНИЕ ВХОДА"
+    : "ВОССТАНОВЛЕНИЕ ДОСТУПА";
+
+  const heading =
+    mode === "login" ? "Войти в аккаунт"
+    : mode === "register" ? "Создать аккаунт"
+    : mode === "2fa" ? "Двухфакторная аутентификация"
+    : "Восстановить доступ";
+
+  const subtext =
+    mode === "login" ? "Продолжай свой путь к результату."
+    : mode === "register" ? "Твои тренировки и цели — в одном месте."
+    : mode === "2fa" ? twoFaMessage
+    : challengeId ? "Введи код из письма и придумай новый пароль." : "Укажи email, который использовал при регистрации.";
+
+  const submitLabel =
+    mode === "login" ? "Войти"
+    : mode === "register" ? "Зарегистрироваться"
+    : mode === "2fa" ? "Подтвердить"
+    : challengeId ? "Изменить пароль" : "Отправить код";
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+        <button className="modal-close icon-button" onClick={onClose} aria-label="Закрыть"><X size={19} /></button>
+        <div className="auth-brand">
+          <span className="brand-mark"><Dumbbell size={16} strokeWidth={2} /></span>
+          <span className="eyebrow">ZAL</span>
+        </div>
+        <div className="eyebrow">{eyebrow}</div>
+        <h2 id="auth-title">{heading}</h2>
+        <p>{subtext}</p>
+        <form className="auth-form" onSubmit={(event) => void submit(event)}>
+          {mode === "register" && (
+            <>
+              <label>Имя<input name="first_name" autoComplete="given-name" required maxLength={50} /></label>
+              <label>Фамилия<input name="last_name" autoComplete="family-name" required maxLength={50} /></label>
+              <label>Email<input name="email" type="email" autoComplete="email" required /></label>
+              <label>Телефон <span className="optional-label">необязательно</span><input name="phone_number" type="tel" autoComplete="tel" placeholder="+7 ..." /></label>
+            </>
+          )}
+          {mode === "login" && <label>Email или телефон<input name="identifier" autoComplete="username" required /></label>}
+          {mode === "recovery" && !challengeId && <label>Email<input name="email" type="email" autoComplete="email" required /></label>}
+          {mode === "recovery" && challengeId && (
+            <>
+              <label>Код из письма<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required /></label>
+              <label>Новый пароль<input name="new_password" type="password" autoComplete="new-password" minLength={10} required /><small className="field-hint">Не менее 10 символов</small></label>
+            </>
+          )}
+          {mode === "2fa" && (
+            <label>
+              Код из письма
+              <input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required autoFocus />
+              <small className="field-hint">Введите 6-значный код, который мы отправили на вашу почту</small>
+            </label>
+          )}
+          {mode !== "recovery" && mode !== "2fa" && (
+            <label>Пароль
+              <input name="password" type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={mode === "register" ? 10 : 1} required />
+              {mode === "register" && <small className="field-hint">Не менее 10 символов</small>}
+            </label>
+          )}
+          {error && <InlineError message={error} />}
+          <button className="button button-yellow button-wide" type="submit" disabled={loading}>
+            {loading ? "Подождите..." : submitLabel} <ArrowRight size={16} />
+          </button>
+        </form>
+        {mode === "2fa" && (
+          <button className="recovery-link" onClick={() => switchMode("login")}>
+            Вернуться к форме входа
+          </button>
+        )}
+        {(mode === "login" || mode === "register") && (
+          <div className="auth-switch">
+            {mode === "login" ? "Ещё нет аккаунта?" : "Уже зарегистрирован?"}
+            <button onClick={() => switchMode(mode === "login" ? "register" : "login")}>
+              {mode === "login" ? "Создать аккаунт" : "Войти"}
+            </button>
+          </div>
+        )}
+        {mode === "login" && (
+          <button className="recovery-link" onClick={() => switchMode("recovery")}>
+            Забыли пароль или логин?
+          </button>
+        )}
+        {mode === "recovery" && challengeId && (
+          <button className="recovery-link" onClick={() => setChallengeId("")}>
+            Отправить запрос повторно
+          </button>
+        )}
+        <div className="auth-secure"><ShieldCheck size={14} /> Твои данные защищены</div>
+      </section>
+    </div>
+  );
 }
 
 export default App;

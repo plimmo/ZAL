@@ -6,6 +6,7 @@ export interface User {
   email: string;
   role: string;
   email_verified: boolean;
+  twofa_enabled: boolean;
 }
 
 export interface GymClass {
