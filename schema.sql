@@ -15,6 +15,7 @@ CREATE TABLE users (
     email_verified BOOLEAN NOT NULL DEFAULT FALSE,
     is_blocked BOOLEAN NOT NULL DEFAULT FALSE,
     blocked_reason VARCHAR(500),
+    twofa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     birth_date DATE,
     student_id VARCHAR(50),                     -- номер студ. билета (для скидки)
     registration_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
