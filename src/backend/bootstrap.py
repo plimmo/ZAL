@@ -151,6 +151,12 @@ def bootstrap_admin_from_env() -> None:
         if admin:
             if admin.role != "admin":
                 raise RuntimeError("ADMIN_EMAIL is already assigned to a non-admin user")
+            # Sync any fields that may have changed in .env
+            admin.phone_number = settings["phone_number"]
+            admin.first_name = settings["first_name"]
+            admin.last_name = settings["last_name"]
+            admin.password_hash = hash_password(settings["password"])
+            db.commit()
             return
 
         db.add(UserDB(
