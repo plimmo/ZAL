@@ -38,6 +38,7 @@ export interface Direction {
   description: string | null;
   icon: string | null;
   color: string | null;
+  is_active: boolean;
 }
 
 export interface Trainer {
@@ -47,6 +48,8 @@ export interface Trainer {
   specialization: string | null;
   bio: string | null;
   photo_url: string | null;
+  is_active: boolean;
+  user_id: number | null;
 }
 
 export interface Promotion {
@@ -58,6 +61,33 @@ export interface Promotion {
   promo_type: string;
   valid_from: string | null;
   valid_until: string | null;
+  is_active: boolean;
+}
+
+export interface AdminClass {
+  id: number;
+  class_name: string;
+  instructor_name: string;
+  trainer_id: number | null;
+  direction_id: number | null;
+  start_time: string;
+  end_time: string;
+  schedule: string;
+  capacity: number;
+  room: string;
+  is_cancelled: boolean;
+}
+
+export interface TrialRequest {
+  id: number;
+  first_name: string;
+  last_name: string | null;
+  phone_number: string;
+  email: string | null;
+  direction_id: number | null;
+  desired_date: string | null;
+  status: "PENDING" | "CONFIRMED" | "COMPLETED" | "CANCELLED";
+  created_at: string;
 }
 
 export interface Competition {
@@ -66,6 +96,9 @@ export interface Competition {
   description: string | null;
   event_date: string;
   is_open: boolean;
+  direction_id: number | null;
+  location: string | null;
+  is_active: boolean;
 }
 
 export interface ActiveMembership {

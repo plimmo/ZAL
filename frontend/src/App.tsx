@@ -41,6 +41,7 @@ import {
   upload,
 } from "./api";
 import type {
+  AdminClass,
   AdminUser,
   Competition,
   Conversation,
@@ -54,6 +55,7 @@ import type {
   Review,
   SupportMessage,
   Trainer,
+  TrialRequest,
   User,
 } from "./types";
 
@@ -1320,58 +1322,395 @@ function ProfilePage({ user, notify, openAuth }: PageProps) {
   );
 }
 
+type AdminTab =
+  | "reviews"
+  | "users"
+  | "schedule"
+  | "trainers"
+  | "directions"
+  | "memberships"
+  | "promotions"
+  | "competitions"
+  | "trial";
+
 function AdminPage({ user, notify, openAuth, onNavigate, search }: PageProps) {
-  const [tab, setTab] = useState<"reviews" | "users">("reviews");
-  const reviews = useRemote<Review[]>("/admin/reviews", Boolean(user?.role === "admin" && tab === "reviews"));
-  const users = useRemote<AdminUser[]>("/admin/users", Boolean(user?.role === "admin" && tab === "users"));
+  const isAdmin = user?.role === "admin";
+  const [tab, setTab] = useState<AdminTab>("reviews");
+  const [modal, setModal] = useState<{ kind: string; item?: Record<string, unknown> } | null>(null);
+
+  const reviews      = useRemote<Review[]>      ("/admin/reviews",      isAdmin && tab === "reviews");
+  const users        = useRemote<AdminUser[]>    ("/admin/users",        isAdmin && tab === "users");
+  const classes      = useRemote<AdminClass[]>   ("/admin/classes",      isAdmin && tab === "schedule");
+  const trainers     = useRemote<Trainer[]>      ("/admin/trainers",     isAdmin && (tab === "trainers" || tab === "schedule"));
+  const directions   = useRemote<Direction[]>    ("/admin/directions",   isAdmin && (tab === "directions" || tab === "schedule" || tab === "memberships" || tab === "competitions" || tab === "promotions" || tab === "trial"));
+  const memberships  = useRemote<Membership[]>   ("/admin/memberships",  isAdmin && tab === "memberships");
+  const promotions   = useRemote<Promotion[]>    ("/admin/promotions",   isAdmin && tab === "promotions");
+  const competitions = useRemote<Competition[]>  ("/admin/competitions", isAdmin && tab === "competitions");
+  const trials       = useRemote<TrialRequest[]> ("/admin/trial",        isAdmin && tab === "trial");
+
   if (!user) return <LoginPrompt title="Панель администратора" description="Войди в аккаунт администратора, чтобы управлять клубом." openAuth={openAuth} />;
   if (user.role !== "admin") return <EmptyState title="Нет доступа" note="Этот раздел доступен только администратору клуба." />;
 
+  const dirMap = Object.fromEntries((directions.data ?? []).map((d) => [d.id, d.name]));
+
+  // ── helpers ──────────────────────────────────────────────────────────────
+  function openModal(kind: string, item?: Record<string, unknown>) {
+    setModal({ kind, item });
+  }
+  function closeModal() { setModal(null); }
+
+  async function del(url: string, reload: () => void, archiveUrl?: string, archiveBody?: Record<string, unknown>) {
+    if (!window.confirm("Удалить запись?")) return;
+    try {
+      await request(url, { method: "DELETE" });
+      notify("Удалено");
+      reload();
+    } catch (err) {
+      const msg = errorText(err);
+      if (archiveUrl && msg.toLowerCase().includes("нельзя")) {
+        if (!window.confirm(`${msg}\n\nАрхивировать вместо удаления?`)) return;
+        try {
+          await request(archiveUrl, { method: "PATCH", body: jsonBody(archiveBody ?? {}) });
+          notify("Архивировано");
+          reload();
+        } catch (e2) { notify(errorText(e2), "error"); }
+      } else {
+        notify(msg, "error");
+      }
+    }
+  }
+
+  async function save(url: string, method: "POST" | "PATCH", body: Record<string, unknown>, reload: () => void) {
+    try {
+      await request(url, { method, body: jsonBody(body) });
+      notify(method === "POST" ? "Создано" : "Сохранено");
+      reload();
+      closeModal();
+    } catch (err) { notify(errorText(err), "error"); }
+  }
+
+  // ── moderation ───────────────────────────────────────────────────────────
   async function moderate(review: Review, action: "approve" | "reject") {
     try {
       await request(`/admin/reviews/${review.id}?action=${action}`, { method: "PATCH" });
       notify(action === "approve" ? "Отзыв опубликован" : "Отзыв отклонён");
       void reviews.reload();
-    } catch (error) {
-      notify(errorText(error), "error");
-    }
+    } catch (error) { notify(errorText(error), "error"); }
   }
 
+  // ── users ─────────────────────────────────────────────────────────────────
   async function toggleBlock(account: AdminUser) {
     const reason = account.is_blocked ? null : window.prompt("Причина блокировки:");
     if (!account.is_blocked && reason === null) return;
     try {
-      await request(`/users/${account.id}/block`, {
-        method: "PATCH",
-        body: jsonBody({ blocked: !account.is_blocked, reason }),
-      });
+      await request(`/admin/users/${account.id}/block`, { method: "PATCH", body: jsonBody({ blocked: !account.is_blocked, reason }) });
       notify(account.is_blocked ? "Доступ восстановлен" : "Аккаунт заблокирован");
       void users.reload();
-    } catch (error) {
-      notify(errorText(error), "error");
+    } catch (error) { notify(errorText(error), "error"); }
+  }
+
+  async function topUp(account: AdminUser) {
+    const raw = window.prompt(`Пополнить баланс для ${account.first_name} ${account.last_name}\nСумма (₽):`);
+    if (!raw) return;
+    const amount = parseFloat(raw.replace(",", "."));
+    if (isNaN(amount) || amount <= 0) { notify("Некорректная сумма", "error"); return; }
+    try {
+      const res = await request<{ new_balance: number }>(`/admin/users/${account.id}/balance/topup`, { method: "POST", body: jsonBody({ amount }) });
+      notify(`Баланс пополнен. Новый баланс: ${formatPrice(res.new_balance)} ₽`);
+    } catch (error) { notify(errorText(error), "error"); }
+  }
+
+  // ── trial ─────────────────────────────────────────────────────────────────
+  const TRIAL_LABELS: Record<string, string> = { PENDING: "Ожидает", CONFIRMED: "Подтверждена", COMPLETED: "Завершена", CANCELLED: "Отменена" };
+  const TRIAL_STATUSES = ["PENDING", "CONFIRMED", "COMPLETED", "CANCELLED"] as const;
+
+  async function setTrialStatus(trial: TrialRequest, status: string) {
+    try {
+      await request(`/admin/trial/${trial.id}`, { method: "PATCH", body: jsonBody({ status }) });
+      notify("Статус обновлён");
+      void trials.reload();
+    } catch (err) { notify(errorText(err), "error"); }
+  }
+
+  // ── filter helpers ────────────────────────────────────────────────────────
+  const q = search.toLowerCase();
+  const visibleReviews      = (reviews.data      ?? []).filter((r) => `${r.author_name ?? ""} ${r.text}`.toLowerCase().includes(q));
+  const visibleUsers        = (users.data        ?? []).filter((a) => `${a.first_name} ${a.last_name} ${a.email} ${a.role}`.toLowerCase().includes(q));
+  const visibleClasses      = (classes.data      ?? []).filter((c) => `${c.class_name} ${c.instructor_name} ${c.room}`.toLowerCase().includes(q));
+  const visibleTrainers     = (trainers.data     ?? []).filter((t) => `${t.first_name} ${t.last_name} ${t.specialization ?? ""}`.toLowerCase().includes(q));
+  const visibleDirections   = (directions.data   ?? []).filter((d) => `${d.name} ${d.description ?? ""}`.toLowerCase().includes(q));
+  const visibleMemberships  = (memberships.data  ?? []).filter((m) => `${m.name} ${m.description ?? ""}`.toLowerCase().includes(q));
+  const visiblePromotions   = (promotions.data   ?? []).filter((p) => `${p.name} ${p.promo_type}`.toLowerCase().includes(q));
+  const visibleCompetitions = (competitions.data ?? []).filter((c) => `${c.name} ${c.location ?? ""}`.toLowerCase().includes(q));
+  const visibleTrials       = (trials.data       ?? []).filter((t) => `${t.first_name} ${t.last_name ?? ""} ${t.phone_number} ${t.email ?? ""}`.toLowerCase().includes(q));
+
+  // ── modal forms ───────────────────────────────────────────────────────────
+  function ModalForm({ title, children, onSubmit }: { title: string; children: ReactNode; onSubmit: (fd: FormData) => void }) {
+    return (
+      <div className="modal-overlay" onClick={closeModal}>
+        <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-header">
+            <strong>{title}</strong>
+            <button className="modal-close" onClick={closeModal}><X size={18} /></button>
+          </div>
+          <form className="modal-form" onSubmit={(e) => { e.preventDefault(); onSubmit(new FormData(e.currentTarget)); }}>
+            {children}
+            <div className="modal-actions">
+              <button type="button" className="button button-quiet" onClick={closeModal}>Отмена</button>
+              <button type="submit" className="button button-yellow">Сохранить</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  function fi(fd: FormData, key: string): string { return (fd.get(key) as string ?? "").trim(); }
+  function fn(fd: FormData, key: string): number | null { const v = fi(fd, key); return v === "" ? null : Number(v); }
+  function fb(fd: FormData, key: string): boolean { return fd.get(key) === "true"; }
+
+  function renderModal() {
+    if (!modal) return null;
+    const item = modal.item ?? {};
+    switch (modal.kind) {
+
+      case "class-create":
+      case "class-edit":
+        return (
+          <ModalForm title={modal.kind === "class-create" ? "Новое занятие" : "Редактировать занятие"} onSubmit={(fd) => {
+            const body: Record<string, unknown> = {
+              class_name: fi(fd, "class_name"),
+              instructor_name: fi(fd, "instructor_name") || null,
+              trainer_id: fn(fd, "trainer_id"),
+              direction_id: fn(fd, "direction_id"),
+              start_time: fi(fd, "start_time"),
+              end_time: fi(fd, "end_time"),
+              capacity: Number(fi(fd, "capacity")),
+              room: fi(fd, "room"),
+            };
+            if (modal.kind === "class-edit") {
+              void save(`/admin/classes/${item.id as number}`, "PATCH", body, classes.reload);
+            } else {
+              void save("/admin/classes", "POST", body, classes.reload);
+            }
+          }}>
+            <label>Название<input name="class_name" required defaultValue={item.class_name as string ?? ""} /></label>
+            <label>Тренер<select name="trainer_id" defaultValue={String(item.trainer_id ?? "")}>
+              <option value="">— без тренера —</option>
+              {(trainers.data ?? []).map((t) => <option key={t.id} value={t.id}>{t.first_name} {t.last_name}</option>)}
+            </select></label>
+            <label>Инструктор (если без тренера)<input name="instructor_name" defaultValue={item.instructor_name as string ?? ""} /></label>
+            <label>Направление<select name="direction_id" defaultValue={String(item.direction_id ?? "")}>
+              <option value="">— без направления —</option>
+              {(directions.data ?? []).filter((d) => d.is_active).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select></label>
+            <label>Начало<input type="datetime-local" name="start_time" required defaultValue={(item.start_time as string ?? "").slice(0, 16)} /></label>
+            <label>Конец<input type="datetime-local" name="end_time" required defaultValue={(item.end_time as string ?? "").slice(0, 16)} /></label>
+            <label>Вместимость<input type="number" name="capacity" required min={1} max={500} defaultValue={item.capacity as number ?? 20} /></label>
+            <label>Зал<input name="room" required defaultValue={item.room as string ?? ""} /></label>
+          </ModalForm>
+        );
+
+      case "trainer-create":
+      case "trainer-edit":
+        return (
+          <ModalForm title={modal.kind === "trainer-create" ? "Новый тренер" : "Редактировать тренера"} onSubmit={(fd) => {
+            const body: Record<string, unknown> = {
+              first_name: fi(fd, "first_name"),
+              last_name: fi(fd, "last_name"),
+              specialization: fi(fd, "specialization") || null,
+              bio: fi(fd, "bio") || null,
+              photo_url: fi(fd, "photo_url") || null,
+              user_id: fn(fd, "user_id"),
+              ...(modal.kind === "trainer-edit" ? { is_active: fb(fd, "is_active") } : {}),
+            };
+            if (modal.kind === "trainer-edit") {
+              void save(`/admin/trainers/${item.id as number}`, "PATCH", body, trainers.reload);
+            } else {
+              void save("/admin/trainers", "POST", body, trainers.reload);
+            }
+          }}>
+            <label>Имя<input name="first_name" required defaultValue={item.first_name as string ?? ""} /></label>
+            <label>Фамилия<input name="last_name" required defaultValue={item.last_name as string ?? ""} /></label>
+            <label>Специализация<input name="specialization" defaultValue={item.specialization as string ?? ""} /></label>
+            <label>Bio<textarea name="bio" defaultValue={item.bio as string ?? ""} /></label>
+            <label>Фото URL<input name="photo_url" defaultValue={item.photo_url as string ?? ""} /></label>
+            <label>ID пользователя (необязательно)<input type="number" name="user_id" defaultValue={item.user_id as number ?? ""} /></label>
+            {modal.kind === "trainer-edit" && (
+              <label>Активен<select name="is_active" defaultValue={String(item.is_active ?? true)}>
+                <option value="true">Да</option>
+                <option value="false">Нет (архивировать)</option>
+              </select></label>
+            )}
+          </ModalForm>
+        );
+
+      case "direction-create":
+      case "direction-edit":
+        return (
+          <ModalForm title={modal.kind === "direction-create" ? "Новое направление" : "Редактировать направление"} onSubmit={(fd) => {
+            const body: Record<string, unknown> = {
+              name: fi(fd, "name"),
+              description: fi(fd, "description") || null,
+              icon: fi(fd, "icon") || null,
+              color: fi(fd, "color") || null,
+              ...(modal.kind === "direction-edit" ? { is_active: fb(fd, "is_active") } : {}),
+            };
+            if (modal.kind === "direction-edit") {
+              void save(`/admin/directions/${item.id as number}`, "PATCH", body, directions.reload);
+            } else {
+              void save("/admin/directions", "POST", body, directions.reload);
+            }
+          }}>
+            <label>Название<input name="name" required defaultValue={item.name as string ?? ""} /></label>
+            <label>Описание<textarea name="description" defaultValue={item.description as string ?? ""} /></label>
+            <label>Иконка (emoji или код)<input name="icon" defaultValue={item.icon as string ?? ""} /></label>
+            <label>Цвет (hex)<input name="color" defaultValue={item.color as string ?? ""} /></label>
+            {modal.kind === "direction-edit" && (
+              <label>Активно<select name="is_active" defaultValue={String(item.is_active ?? true)}>
+                <option value="true">Да</option>
+                <option value="false">Нет (архивировать)</option>
+              </select></label>
+            )}
+          </ModalForm>
+        );
+
+      case "membership-create":
+      case "membership-edit":
+        return (
+          <ModalForm title={modal.kind === "membership-create" ? "Новый абонемент" : "Редактировать абонемент"} onSubmit={(fd) => {
+            const body: Record<string, unknown> = {
+              name: fi(fd, "name"),
+              description: fi(fd, "description") || null,
+              duration_days: Number(fi(fd, "duration_days")),
+              price: Number(fi(fd, "price")),
+              direction_id: fn(fd, "direction_id"),
+              visit_limit: fn(fd, "visit_limit"),
+              is_active: fb(fd, "is_active"),
+            };
+            if (modal.kind === "membership-edit") {
+              void save(`/admin/memberships/${item.id as number}`, "PATCH", body, memberships.reload);
+            } else {
+              void save("/admin/memberships", "POST", body, memberships.reload);
+            }
+          }}>
+            <label>Название<input name="name" required defaultValue={item.name as string ?? ""} /></label>
+            <label>Описание<textarea name="description" defaultValue={item.description as string ?? ""} /></label>
+            <label>Длительность (дней)<input type="number" name="duration_days" required min={1} defaultValue={item.duration_days as number ?? 30} /></label>
+            <label>Цена (₽)<input type="number" name="price" required min={0} step="0.01" defaultValue={item.price as number ?? ""} /></label>
+            <label>Направление<select name="direction_id" defaultValue={String(item.direction_id ?? "")}>
+              <option value="">— без направления —</option>
+              {(directions.data ?? []).filter((d) => d.is_active).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select></label>
+            <label>Лимит посещений (пусто = безлимит)<input type="number" name="visit_limit" min={1} defaultValue={item.visit_limit as number ?? ""} /></label>
+            <label>Активен<select name="is_active" defaultValue={String(item.is_active ?? true)}>
+              <option value="true">Да</option>
+              <option value="false">Нет (архивировать)</option>
+            </select></label>
+          </ModalForm>
+        );
+
+      case "promotion-create":
+      case "promotion-edit":
+        return (
+          <ModalForm title={modal.kind === "promotion-create" ? "Новая акция" : "Редактировать акцию"} onSubmit={(fd) => {
+            const body: Record<string, unknown> = {
+              name: fi(fd, "name"),
+              description: fi(fd, "description") || null,
+              promo_type: fi(fd, "promo_type"),
+              discount_percent: fn(fd, "discount_percent"),
+              discount_fixed: fn(fd, "discount_fixed"),
+              valid_from: fi(fd, "valid_from") || null,
+              valid_until: fi(fd, "valid_until") || null,
+              is_active: fb(fd, "is_active"),
+            };
+            if (modal.kind === "promotion-edit") {
+              void save(`/admin/promotions/${item.id as number}`, "PATCH", body, promotions.reload);
+            } else {
+              void save("/admin/promotions", "POST", body, promotions.reload);
+            }
+          }}>
+            <label>Название<input name="name" required defaultValue={item.name as string ?? ""} /></label>
+            <label>Описание<textarea name="description" defaultValue={item.description as string ?? ""} /></label>
+            <label>Тип акции<input name="promo_type" required defaultValue={item.promo_type as string ?? ""} /></label>
+            <label>Скидка % (или оставь пустым)<input type="number" name="discount_percent" min={0} max={100} step="0.01" defaultValue={item.discount_percent as number ?? ""} /></label>
+            <label>Скидка ₽ (или оставь пустым)<input type="number" name="discount_fixed" min={0} step="0.01" defaultValue={item.discount_fixed as number ?? ""} /></label>
+            <label>Действует с<input type="date" name="valid_from" defaultValue={item.valid_from as string ?? ""} /></label>
+            <label>Действует по<input type="date" name="valid_until" defaultValue={item.valid_until as string ?? ""} /></label>
+            <label>Активна<select name="is_active" defaultValue={String(item.is_active ?? true)}>
+              <option value="true">Да</option>
+              <option value="false">Нет</option>
+            </select></label>
+          </ModalForm>
+        );
+
+      case "competition-create":
+      case "competition-edit":
+        return (
+          <ModalForm title={modal.kind === "competition-create" ? "Новое соревнование" : "Редактировать соревнование"} onSubmit={(fd) => {
+            const body: Record<string, unknown> = {
+              name: fi(fd, "name"),
+              description: fi(fd, "description") || null,
+              direction_id: fn(fd, "direction_id"),
+              event_date: fi(fd, "event_date"),
+              location: fi(fd, "location") || null,
+              is_open: fb(fd, "is_open"),
+              is_active: fb(fd, "is_active"),
+            };
+            if (modal.kind === "competition-edit") {
+              void save(`/admin/competitions/${item.id as number}`, "PATCH", body, competitions.reload);
+            } else {
+              void save("/admin/competitions", "POST", body, competitions.reload);
+            }
+          }}>
+            <label>Название<input name="name" required defaultValue={item.name as string ?? ""} /></label>
+            <label>Описание<textarea name="description" defaultValue={item.description as string ?? ""} /></label>
+            <label>Дата<input type="date" name="event_date" required defaultValue={item.event_date as string ?? ""} /></label>
+            <label>Место проведения<input name="location" defaultValue={item.location as string ?? ""} /></label>
+            <label>Направление<select name="direction_id" defaultValue={String(item.direction_id ?? "")}>
+              <option value="">— без направления —</option>
+              {(directions.data ?? []).filter((d) => d.is_active).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select></label>
+            <label>Регистрация открыта<select name="is_open" defaultValue={String(item.is_open ?? true)}>
+              <option value="true">Да</option>
+              <option value="false">Нет</option>
+            </select></label>
+            <label>Активно<select name="is_active" defaultValue={String(item.is_active ?? true)}>
+              <option value="true">Да</option>
+              <option value="false">Нет (архивировать)</option>
+            </select></label>
+          </ModalForm>
+        );
+
+      default: return null;
     }
   }
 
-  const visibleReviews = (reviews.data ?? []).filter((review) =>
-    `${review.author_name ?? ""} ${review.text}`.toLowerCase().includes(search.toLowerCase()),
-  );
-  const visibleUsers = (users.data ?? []).filter((account) =>
-    `${account.first_name} ${account.last_name} ${account.email} ${account.role}`.toLowerCase().includes(search.toLowerCase()),
-  );
-
+  // ── render ────────────────────────────────────────────────────────────────
   return (
     <>
-      <PageHeading eyebrow="УПРАВЛЕНИЕ КЛУБОМ" title="Панель администратора" description="Модерация отзывов и управление аккаунтами участников." />
+      {renderModal()}
+      <PageHeading eyebrow="УПРАВЛЕНИЕ КЛУБОМ" title="Панель администратора" description="Создавай, редактируй и архивируй данные клуба." />
+
       <div className="admin-tabs">
-        <button className={tab === "reviews" ? "admin-tab-active" : ""} onClick={() => setTab("reviews")}><Star size={16} /> Отзывы на модерации</button>
-        <button className={tab === "users" ? "admin-tab-active" : ""} onClick={() => setTab("users")}><UsersRound size={16} /> Участники</button>
-        <button onClick={() => onNavigate?.("support")}><MessageCircle size={16} /> Обращения поддержки</button>
+        <button className={tab === "reviews"      ? "admin-tab-active" : ""} onClick={() => setTab("reviews")}     ><Star size={15} /> Отзывы</button>
+        <button className={tab === "users"        ? "admin-tab-active" : ""} onClick={() => setTab("users")}       ><UsersRound size={15} /> Участники</button>
+        <button className={tab === "schedule"     ? "admin-tab-active" : ""} onClick={() => setTab("schedule")}    ><CalendarDays size={15} /> Расписание</button>
+        <button className={tab === "trainers"     ? "admin-tab-active" : ""} onClick={() => setTab("trainers")}    ><UsersRound size={15} /> Тренеры</button>
+        <button className={tab === "directions"   ? "admin-tab-active" : ""} onClick={() => setTab("directions")}  ><Dumbbell size={15} /> Направления</button>
+        <button className={tab === "memberships"  ? "admin-tab-active" : ""} onClick={() => setTab("memberships")} ><TicketPercent size={15} /> Абонементы</button>
+        <button className={tab === "promotions"   ? "admin-tab-active" : ""} onClick={() => setTab("promotions")}  ><Star size={15} /> Акции</button>
+        <button className={tab === "competitions" ? "admin-tab-active" : ""} onClick={() => setTab("competitions")}><Trophy size={15} /> Соревнования</button>
+        <button className={tab === "trial"        ? "admin-tab-active" : ""} onClick={() => setTab("trial")}       ><FileText size={15} /> Триал-заявки</button>
+        <button onClick={() => onNavigate?.("support")}><MessageCircle size={15} /> Поддержка</button>
       </div>
-      {tab === "reviews" ? (
+
+      {/* ── ОТЗЫВЫ ── */}
+      {tab === "reviews" && (
         <>
           <div className="admin-summary"><strong>{visibleReviews.length}</strong><span>отзывов ожидают проверки</span></div>
           {reviews.loading && <LoadingLine />}
-          {reviews.error && <InlineError message={reviews.error} />}
+          {reviews.error   && <InlineError message={reviews.error} />}
           {visibleReviews.length ? (
             <div className="admin-review-list">
               {visibleReviews.map((review) => (
@@ -1387,20 +1726,216 @@ function AdminPage({ user, notify, openAuth, onNavigate, search }: PageProps) {
             </div>
           ) : !reviews.loading && <EmptyState title="Всё проверено" note={reviews.data?.length ? "Измени поисковый запрос." : "Новых отзывов на модерации нет."} />}
         </>
-      ) : (
+      )}
+
+      {/* ── УЧАСТНИКИ ── */}
+      {tab === "users" && (
         <>
           <div className="admin-summary"><strong>{visibleUsers.length}</strong><span>аккаунтов в системе</span></div>
           {users.loading && <LoadingLine />}
-          {users.error && <InlineError message={users.error} />}
+          {users.error   && <InlineError message={users.error} />}
           {visibleUsers.map((account) => (
             <div className="admin-user-row" key={account.id}>
               <span className="avatar">{account.first_name?.[0] ?? ""}{account.last_name?.[0] ?? ""}</span>
-              <div className="admin-user-copy"><strong>{account.first_name} {account.last_name}</strong><small>{account.email} · {account.role}</small></div>
+              <div className="admin-user-copy">
+                <strong>{account.first_name} {account.last_name}</strong>
+                <small>{account.email} · {account.role}</small>
+              </div>
               <span className={`status-pill ${account.is_blocked ? "status-closed" : "status-open"}`}>{account.is_blocked ? "Заблокирован" : "Активен"}</span>
+              <button className="button button-quiet button-small" onClick={() => void topUp(account)}>Баланс +</button>
               <button className="button button-quiet button-small" onClick={() => void toggleBlock(account)}>{account.is_blocked ? "Разблокировать" : "Заблокировать"}</button>
             </div>
           ))}
           {!users.loading && !visibleUsers.length && <EmptyState title="Участники не найдены" note="Измени поисковый запрос." />}
+        </>
+      )}
+
+      {/* ── РАСПИСАНИЕ ── */}
+      {tab === "schedule" && (
+        <>
+          <div className="admin-summary">
+            <strong>{visibleClasses.length}</strong><span>занятий</span>
+            <button className="button button-yellow button-small admin-add-btn" onClick={() => openModal("class-create")}><Plus size={15} /> Добавить занятие</button>
+          </div>
+          {classes.loading && <LoadingLine />}
+          {classes.error   && <InlineError message={classes.error} />}
+          {visibleClasses.map((cls) => (
+            <div className={`admin-item-row ${cls.is_cancelled ? "admin-item-archived" : ""}`} key={cls.id}>
+              <div className="admin-item-info">
+                <strong>{cls.class_name}</strong>
+                <small>{formatDateTime(cls.start_time)} · {cls.room} · {cls.instructor_name}</small>
+                <small>{cls.direction_id ? dirMap[cls.direction_id] ?? "" : ""}{cls.is_cancelled ? " · Отменено" : ""}</small>
+              </div>
+              <div className="admin-item-actions">
+                <button className="button button-quiet button-small" onClick={() => openModal("class-edit", cls as unknown as Record<string, unknown>)}>Редактировать</button>
+                {!cls.is_cancelled && <button className="button button-quiet button-small" onClick={() => void save(`/admin/classes/${cls.id}`, "PATCH", { is_cancelled: true }, classes.reload)}>Отменить</button>}
+                <button className="button button-quiet button-small btn-danger" onClick={() => void del(`/admin/classes/${cls.id}`, classes.reload, `/admin/classes/${cls.id}`, { is_cancelled: true })}>Удалить</button>
+              </div>
+            </div>
+          ))}
+          {!classes.loading && !visibleClasses.length && <EmptyState title="Занятий нет" note="Нажми «Добавить занятие», чтобы создать первое." />}
+        </>
+      )}
+
+      {/* ── ТРЕНЕРЫ ── */}
+      {tab === "trainers" && (
+        <>
+          <div className="admin-summary">
+            <strong>{visibleTrainers.length}</strong><span>тренеров</span>
+            <button className="button button-yellow button-small admin-add-btn" onClick={() => openModal("trainer-create")}><Plus size={15} /> Добавить тренера</button>
+          </div>
+          {trainers.loading && <LoadingLine />}
+          {trainers.error   && <InlineError message={trainers.error} />}
+          {visibleTrainers.map((trainer) => (
+            <div className={`admin-item-row ${!trainer.is_active ? "admin-item-archived" : ""}`} key={trainer.id}>
+              <div className="admin-item-info">
+                <strong>{trainer.first_name} {trainer.last_name}</strong>
+                <small>{trainer.specialization ?? "Без специализации"}{!trainer.is_active ? " · Архив" : ""}</small>
+              </div>
+              <div className="admin-item-actions">
+                <button className="button button-quiet button-small" onClick={() => openModal("trainer-edit", trainer as unknown as Record<string, unknown>)}>Редактировать</button>
+                {trainer.is_active && <button className="button button-quiet button-small" onClick={() => void save(`/admin/trainers/${trainer.id}`, "PATCH", { is_active: false }, trainers.reload)}>Архивировать</button>}
+                <button className="button button-quiet button-small btn-danger" onClick={() => void del(`/admin/trainers/${trainer.id}`, trainers.reload)}>Удалить</button>
+              </div>
+            </div>
+          ))}
+          {!trainers.loading && !visibleTrainers.length && <EmptyState title="Тренеров нет" note="Добавь первого тренера." />}
+        </>
+      )}
+
+      {/* ── НАПРАВЛЕНИЯ ── */}
+      {tab === "directions" && (
+        <>
+          <div className="admin-summary">
+            <strong>{visibleDirections.length}</strong><span>направлений</span>
+            <button className="button button-yellow button-small admin-add-btn" onClick={() => openModal("direction-create")}><Plus size={15} /> Добавить направление</button>
+          </div>
+          {directions.loading && <LoadingLine />}
+          {directions.error   && <InlineError message={directions.error} />}
+          {visibleDirections.map((dir) => (
+            <div className={`admin-item-row ${!dir.is_active ? "admin-item-archived" : ""}`} key={dir.id}>
+              <div className="admin-item-info">
+                <strong>{dir.icon ? `${dir.icon} ` : ""}{dir.name}</strong>
+                <small>{dir.description ?? ""}{!dir.is_active ? " · Архив" : ""}</small>
+              </div>
+              <div className="admin-item-actions">
+                <button className="button button-quiet button-small" onClick={() => openModal("direction-edit", dir as unknown as Record<string, unknown>)}>Редактировать</button>
+                {dir.is_active && <button className="button button-quiet button-small" onClick={() => void save(`/admin/directions/${dir.id}`, "PATCH", { is_active: false }, directions.reload)}>Архивировать</button>}
+                <button className="button button-quiet button-small btn-danger" onClick={() => void del(`/admin/directions/${dir.id}`, directions.reload, `/admin/directions/${dir.id}`, { is_active: false })}>Удалить</button>
+              </div>
+            </div>
+          ))}
+          {!directions.loading && !visibleDirections.length && <EmptyState title="Направлений нет" note="Добавь первое направление." />}
+        </>
+      )}
+
+      {/* ── АБОНЕМЕНТЫ ── */}
+      {tab === "memberships" && (
+        <>
+          <div className="admin-summary">
+            <strong>{visibleMemberships.length}</strong><span>абонементов</span>
+            <button className="button button-yellow button-small admin-add-btn" onClick={() => openModal("membership-create")}><Plus size={15} /> Добавить абонемент</button>
+          </div>
+          {memberships.loading && <LoadingLine />}
+          {memberships.error   && <InlineError message={memberships.error} />}
+          {visibleMemberships.map((m) => (
+            <div className={`admin-item-row ${!m.is_active ? "admin-item-archived" : ""}`} key={m.id}>
+              <div className="admin-item-info">
+                <strong>{m.name}</strong>
+                <small>{formatPrice(m.price)} ₽ · {m.duration_days} дн.{m.visit_limit ? ` · ${m.visit_limit} посещ.` : " · Безлимит"}{!m.is_active ? " · Архив" : ""}</small>
+                <small>{m.direction_id ? dirMap[m.direction_id] ?? "" : ""}</small>
+              </div>
+              <div className="admin-item-actions">
+                <button className="button button-quiet button-small" onClick={() => openModal("membership-edit", m as unknown as Record<string, unknown>)}>Редактировать</button>
+                {m.is_active && <button className="button button-quiet button-small" onClick={() => void save(`/admin/memberships/${m.id}`, "PATCH", { is_active: false }, memberships.reload)}>Архивировать</button>}
+                <button className="button button-quiet button-small btn-danger" onClick={() => void del(`/admin/memberships/${m.id}`, memberships.reload, `/admin/memberships/${m.id}`, { is_active: false })}>Удалить</button>
+              </div>
+            </div>
+          ))}
+          {!memberships.loading && !visibleMemberships.length && <EmptyState title="Абонементов нет" note="Добавь первый абонемент." />}
+        </>
+      )}
+
+      {/* ── АКЦИИ ── */}
+      {tab === "promotions" && (
+        <>
+          <div className="admin-summary">
+            <strong>{visiblePromotions.length}</strong><span>акций</span>
+            <button className="button button-yellow button-small admin-add-btn" onClick={() => openModal("promotion-create")}><Plus size={15} /> Добавить акцию</button>
+          </div>
+          {promotions.loading && <LoadingLine />}
+          {promotions.error   && <InlineError message={promotions.error} />}
+          {visiblePromotions.map((p) => (
+            <div className={`admin-item-row ${!p.is_active ? "admin-item-archived" : ""}`} key={p.id}>
+              <div className="admin-item-info">
+                <strong>{p.name}</strong>
+                <small>{p.promo_type}{p.discount_percent ? ` · −${p.discount_percent}%` : ""}{p.discount_fixed ? ` · −${formatPrice(p.discount_fixed)} ₽` : ""}{!p.is_active ? " · Архив" : ""}</small>
+                <small>{p.valid_from ? `с ${p.valid_from}` : ""}{p.valid_until ? ` по ${p.valid_until}` : ""}</small>
+              </div>
+              <div className="admin-item-actions">
+                <button className="button button-quiet button-small" onClick={() => openModal("promotion-edit", p as unknown as Record<string, unknown>)}>Редактировать</button>
+                {p.is_active && <button className="button button-quiet button-small" onClick={() => void save(`/admin/promotions/${p.id}`, "PATCH", { is_active: false }, promotions.reload)}>Архивировать</button>}
+                <button className="button button-quiet button-small btn-danger" onClick={() => void del(`/admin/promotions/${p.id}`, promotions.reload)}>Удалить</button>
+              </div>
+            </div>
+          ))}
+          {!promotions.loading && !visiblePromotions.length && <EmptyState title="Акций нет" note="Добавь первую акцию." />}
+        </>
+      )}
+
+      {/* ── СОРЕВНОВАНИЯ ── */}
+      {tab === "competitions" && (
+        <>
+          <div className="admin-summary">
+            <strong>{visibleCompetitions.length}</strong><span>соревнований</span>
+            <button className="button button-yellow button-small admin-add-btn" onClick={() => openModal("competition-create")}><Plus size={15} /> Добавить</button>
+          </div>
+          {competitions.loading && <LoadingLine />}
+          {competitions.error   && <InlineError message={competitions.error} />}
+          {visibleCompetitions.map((c) => (
+            <div className={`admin-item-row ${!c.is_active ? "admin-item-archived" : ""}`} key={c.id}>
+              <div className="admin-item-info">
+                <strong>{c.name}</strong>
+                <small>{c.event_date}{c.location ? ` · ${c.location}` : ""}{!c.is_open ? " · Регистрация закрыта" : ""}{!c.is_active ? " · Архив" : ""}</small>
+                <small>{c.direction_id ? dirMap[c.direction_id] ?? "" : ""}</small>
+              </div>
+              <div className="admin-item-actions">
+                <button className="button button-quiet button-small" onClick={() => openModal("competition-edit", c as unknown as Record<string, unknown>)}>Редактировать</button>
+                {c.is_active && <button className="button button-quiet button-small" onClick={() => void save(`/admin/competitions/${c.id}`, "PATCH", { is_active: false }, competitions.reload)}>Архивировать</button>}
+                <button className="button button-quiet button-small btn-danger" onClick={() => void del(`/admin/competitions/${c.id}`, competitions.reload, `/admin/competitions/${c.id}`, { is_active: false })}>Удалить</button>
+              </div>
+            </div>
+          ))}
+          {!competitions.loading && !visibleCompetitions.length && <EmptyState title="Соревнований нет" note="Добавь первое соревнование." />}
+        </>
+      )}
+
+      {/* ── ТРИАЛ-ЗАЯВКИ ── */}
+      {tab === "trial" && (
+        <>
+          <div className="admin-summary"><strong>{visibleTrials.length}</strong><span>заявок</span></div>
+          {trials.loading && <LoadingLine />}
+          {trials.error   && <InlineError message={trials.error} />}
+          {visibleTrials.map((t) => (
+            <div className="admin-item-row" key={t.id}>
+              <div className="admin-item-info">
+                <strong>{t.first_name} {t.last_name ?? ""}</strong>
+                <small>{t.phone_number}{t.email ? ` · ${t.email}` : ""}{t.direction_id ? ` · ${dirMap[t.direction_id] ?? ""}` : ""}</small>
+                <small>{t.desired_date ? `Желаемая дата: ${t.desired_date}` : ""} · {formatDateTime(t.created_at)}</small>
+              </div>
+              <div className="admin-item-actions">
+                <select
+                  className="admin-select"
+                  value={t.status}
+                  onChange={(e) => void setTrialStatus(t, e.target.value)}
+                >
+                  {TRIAL_STATUSES.map((s) => <option key={s} value={s}>{TRIAL_LABELS[s]}</option>)}
+                </select>
+                <button className="button button-quiet button-small btn-danger" onClick={() => void del(`/admin/trial/${t.id}`, trials.reload)}>Удалить</button>
+              </div>
+            </div>
+          ))}
+          {!trials.loading && !visibleTrials.length && <EmptyState title="Заявок нет" note="Триал-заявки появятся здесь после подачи." />}
         </>
       )}
     </>

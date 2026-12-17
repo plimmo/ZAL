@@ -47,6 +47,16 @@ services:
     volumes:
       - support_uploads:/app/data/support_uploads
 
+  frontend:
+    build: ./frontend
+    platform: linux/amd64
+    container_name: zal_frontend
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - api
+
 volumes:
   postgres_data:
   support_uploads:

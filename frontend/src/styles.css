@@ -863,3 +863,79 @@ body.light .selected-files { color: var(--accent); }
 body.light .chat-placeholder > strong { color: var(--text); }
 body.light .chat-placeholder > p { color: var(--muted); }
 body.light .panel-heading > svg { color: var(--muted); }
+
+/* ── Admin panel: item rows ─────────────────────────────────────────── */
+.admin-item-row {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 14px; padding: 13px 0; border-bottom: 1px solid var(--border);
+}
+.admin-item-row:last-child { border-bottom: 0; }
+.admin-item-archived { opacity: .52; }
+.admin-item-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.admin-item-info strong { font-size: 13px; font-weight: 600; color: var(--text); }
+.admin-item-info small { font-size: 11px; color: var(--muted); }
+.admin-item-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; gap: 6px; align-items: center; }
+.admin-add-btn { margin-left: auto; }
+.btn-danger { color: var(--red) !important; }
+.btn-danger:hover { background: rgba(255,141,129,.08) !important; }
+
+/* ── Admin select inside trial rows ─────────────────────────────────── */
+.admin-select {
+  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--surface-raised); color: var(--text); font-size: 11px; cursor: pointer;
+}
+
+/* ── Modal overlay ───────────────────────────────────────────────────── */
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.62); backdrop-filter: blur(4px); padding: 20px;
+}
+.modal-box {
+  width: 100%; max-width: 500px; max-height: 90vh; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 24px 80px rgba(0,0,0,.55);
+}
+.modal-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 18px 20px 14px; border-bottom: 1px solid var(--border);
+}
+.modal-header strong { font-size: 15px; font-weight: 700; }
+.modal-close {
+  display: grid; place-items: center; width: 32px; height: 32px; padding: 0;
+  border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.modal-close:hover { background: var(--surface-raised); color: var(--text); }
+
+/* ── Modal form fields ───────────────────────────────────────────────── */
+.modal-form { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; }
+.modal-form label {
+  display: flex; flex-direction: column; gap: 5px;
+  font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em;
+}
+.modal-form input,
+.modal-form textarea,
+.modal-form select {
+  padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface-raised); color: var(--text); font-size: 13px;
+}
+.modal-form input:focus,
+.modal-form textarea:focus,
+.modal-form select:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+.modal-form textarea { resize: vertical; min-height: 72px; }
+.modal-actions {
+  display: flex; justify-content: flex-end; gap: 8px;
+  padding: 14px 20px 18px; border-top: 1px solid var(--border);
+}
+
+/* ── Light mode overrides ────────────────────────────────────────────── */
+body.light .admin-item-info strong { color: var(--text); }
+body.light .admin-item-info small  { color: var(--muted); }
+body.light .admin-item-row { border-bottom-color: var(--border); }
+body.light .admin-select { background: var(--surface); border-color: var(--border); color: var(--text); }
+body.light .modal-box { background: var(--surface); border-color: var(--border); box-shadow: 0 20px 70px rgba(0,0,0,.12); }
+body.light .modal-header { border-bottom-color: var(--border); }
+body.light .modal-header strong { color: var(--text); }
+body.light .modal-actions { border-top-color: var(--border); }
+body.light .modal-form input,
+body.light .modal-form textarea,
+body.light .modal-form select { background: var(--surface-raised); border-color: var(--border); color: var(--text); }
