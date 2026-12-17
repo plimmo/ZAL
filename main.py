@@ -9,13 +9,14 @@ from src.backend.routers import (
     reviews, attendance, notifications, balance, auth, goals, admin,
     support, ai,
 )
-from src.backend.bootstrap import bootstrap_admin_from_env
+from src.backend.bootstrap import bootstrap_admin_from_env, run_migrations
 from src.backend.security import validate_auth_config
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_auth_config()
+    run_migrations()
     bootstrap_admin_from_env()
     yield
 
